@@ -1,0 +1,74 @@
+[
+  {
+    "id": "quyen-1-sbt",
+    "volumeId": "quyen-1",
+    "titleZh": "當代中文課程 第一冊 · 學生作業簿",
+    "titleVi": "Sách bài tập Quyển 1",
+    "keywords": [
+      "quyển 1",
+      "sbt",
+      "sách bài tập"
+    ],
+    "pdfPath": "/sach-bai-tap/quyen-1.pdf"
+  },
+  {
+    "id": "quyen-2-sbt",
+    "volumeId": "quyen-2",
+    "titleZh": "當代中文課程 第二冊 · 學生作業簿",
+    "titleVi": "Sách bài tập Quyển 2",
+    "keywords": [
+      "quyển 2",
+      "sbt",
+      "sách bài tập"
+    ],
+    "pdfPath": "/sach-bai-tap/quyen-2.pdf"
+  },
+  {
+    "id": "quyen-3-sbt",
+    "volumeId": "quyen-3",
+    "titleZh": "當代中文課程 第三冊 · 學生作業簿",
+    "titleVi": "Sách bài tập Quyển 3",
+    "keywords": [
+      "quyển 3",
+      "sbt",
+      "sách bài tập"
+    ],
+    "pdfPath": "/sach-bai-tap/quyen-3.pdf"
+  },
+  {
+    "id": "quyen-4-sbt",
+    "volumeId": "quyen-4",
+    "titleZh": "當代中文課程 第四冊 · 學生作業簿",
+    "titleVi": "Sách bài tập Quyển 4",
+    "keywords": [
+      "quyển 4",
+      "sbt",
+      "sách bài tập"
+    ],
+    "pdfPath": "/sach-bai-tap/quyen-4.pdf"
+  },
+  {
+    "id": "quyen-5-sbt",
+    "volumeId": "quyen-5",
+    "titleZh": "當代中文課程 第五冊 · 學生作業簿",
+    "titleVi": "Sách bài tập Quyển 5",
+    "keywords": [
+      "quyển 5",
+      "sbt",
+      "sách bài tập"
+    ],
+    "pdfPath": "/sach-bai-tap/quyen-5.pdf"
+  },
+  {
+    "id": "quyen-6-sbt",
+    "volumeId": "quyen-6",
+    "titleZh": "當代中文課程 第六冊 · 學生作業簿",
+    "titleVi": "Sách bài tập Quyển 6",
+    "keywords": [
+      "quyển 6",
+      "sbt",
+      "sách bài tập"
+    ],
+    "pdfPath": "/sach-bai-tap/quyen-6.pdf"
+  }
+]

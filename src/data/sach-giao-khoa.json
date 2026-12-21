@@ -1,0 +1,74 @@
+[
+  {
+    "id": "quyen-1-sgk",
+    "volumeId": "quyen-1",
+    "titleZh": "當代中文課程 第一冊 · 課本",
+    "titleVi": "Sách giáo khoa Quyển 1",
+    "keywords": [
+      "quyển 1",
+      "sgk",
+      "sách giáo khoa"
+    ],
+    "pdfPath": "/sach-giao-khoa/quyen-1.pdf"
+  },
+  {
+    "id": "quyen-2-sgk",
+    "volumeId": "quyen-2",
+    "titleZh": "當代中文課程 第二冊 · 課本",
+    "titleVi": "Sách giáo khoa Quyển 2",
+    "keywords": [
+      "quyển 2",
+      "sgk",
+      "sách giáo khoa"
+    ],
+    "pdfPath": "/sach-giao-khoa/quyen-2.pdf"
+  },
+  {
+    "id": "quyen-3-sgk",
+    "volumeId": "quyen-3",
+    "titleZh": "當代中文課程 第三冊 · 課本",
+    "titleVi": "Sách giáo khoa Quyển 3",
+    "keywords": [
+      "quyển 3",
+      "sgk",
+      "sách giáo khoa"
+    ],
+    "pdfPath": "/sach-giao-khoa/quyen-3.pdf"
+  },
+  {
+    "id": "quyen-4-sgk",
+    "volumeId": "quyen-4",
+    "titleZh": "當代中文課程 第四冊 · 課本",
+    "titleVi": "Sách giáo khoa Quyển 4",
+    "keywords": [
+      "quyển 4",
+      "sgk",
+      "sách giáo khoa"
+    ],
+    "htmlPath": "/sach-giao-khoa/quyen-4.html"
+  },
+  {
+    "id": "quyen-5-sgk",
+    "volumeId": "quyen-5",
+    "titleZh": "當代中文課程 第五冊 · 課本",
+    "titleVi": "Sách giáo khoa Quyển 5",
+    "keywords": [
+      "quyển 5",
+      "sgk",
+      "sách giáo khoa"
+    ],
+    "htmlPath": "/sach-giao-khoa/quyen-5.html"
+  },
+  {
+    "id": "quyen-6-sgk",
+    "volumeId": "quyen-6",
+    "titleZh": "當代中文課程 第六冊 · 課本",
+    "titleVi": "Sách giáo khoa Quyển 6",
+    "keywords": [
+      "quyển 6",
+      "sgk",
+      "sách giáo khoa"
+    ],
+    "htmlPath": "/sach-giao-khoa/quyen-6.html"
+  }
+]
