@@ -56,15 +56,28 @@ function formatTime(seconds: number): string {
 
 function injectHtmlProtection(rawHtml: string, sourceUrl: string): string {
   const baseHref = sourceUrl.replace(/[^/]*$/, '');
+  const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(rawHtml);
+  const viewportMeta = hasViewport
+    ? ''
+    : '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />';
+
   const protectionHead = `
+${viewportMeta}
 <base href="${baseHref.replace(/"/g, '&quot;')}" />
 <style id="duongdai-protect-css">
   html, body {
+    -webkit-text-size-adjust: 100%;
+    -webkit-overflow-scrolling: touch;
+    max-width: 100%;
+    overflow-x: auto;
     -webkit-user-select: none !important;
     -moz-user-select: none !important;
     -ms-user-select: none !important;
     user-select: none !important;
     -webkit-touch-callout: none !important;
+  }
+  img, svg, canvas, table {
+    max-width: 100%;
   }
   img, svg, canvas {
     -webkit-user-drag: none !important;
@@ -141,12 +154,12 @@ function WatermarkOverlay({ label }: { label: string }) {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none select-none absolute inset-0 overflow-hidden z-[5] opacity-[0.045] flex flex-wrap items-center justify-around gap-16 p-8"
+      className="pointer-events-none select-none absolute inset-0 overflow-hidden z-[5] opacity-[0.045] flex flex-wrap items-center justify-around gap-12 sm:gap-16 p-6 sm:p-8"
     >
-      {Array.from({ length: 8 }).map((_, idx) => (
+      {Array.from({ length: 6 }).map((_, idx) => (
         <span
           key={idx}
-          className="text-sm sm:text-base font-semibold tracking-wider -rotate-24 whitespace-nowrap text-current"
+          className="text-xs sm:text-base font-semibold tracking-wider whitespace-nowrap text-current"
           style={{ transform: 'rotate(-24deg)' }}
         >
           {label}
@@ -159,25 +172,27 @@ function WatermarkOverlay({ label }: { label: string }) {
 function LazyPdfPage({
   pdfDoc,
   pageNumber,
-  zoom,
+  renderScale,
   estWidth,
   estHeight,
+  isCompact,
   darkMode,
   onVisible,
   onBlocked,
 }: {
   pdfDoc: any;
   pageNumber: number;
-  zoom: number;
+  renderScale: number;
   estWidth: number;
   estHeight: number;
+  isCompact: boolean;
   darkMode: boolean;
   onVisible: (p: number) => void;
   onBlocked: () => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const [shouldRender, setShouldRender] = useState(pageNumber <= 3);
+  const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -189,7 +204,7 @@ function LazyPdfPage({
           setShouldRender(entry.isIntersecting);
         }
       },
-      { rootMargin: '1200px 0px' }
+      { rootMargin: isCompact ? '500px 0px' : '1100px 0px' }
     );
     renderObs.observe(el);
 
@@ -209,7 +224,7 @@ function LazyPdfPage({
       renderObs.disconnect();
       activeObs.disconnect();
     };
-  }, [pageNumber, onVisible]);
+  }, [pageNumber, onVisible, isCompact]);
 
   useEffect(() => {
     if (!shouldRender || !pdfDoc || !canvasRef.current) return;
@@ -221,8 +236,10 @@ function LazyPdfPage({
         .getPage(pageNumber)
         .then((pdfPageObj: any) => {
           if (cancelled || !canvasRef.current) return;
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-          const viewport = pdfPageObj.getViewport({ scale: (zoom / 100) * 1.25 * dpr });
+          // Giới hạn DPR trên iPhone/iPad để tránh chạm trần bộ nhớ Canvas của Safari iOS
+          const maxDpr = isCompact ? 1.5 : 2;
+          const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+          const viewport = pdfPageObj.getViewport({ scale: renderScale * dpr });
           const canvas = canvasRef.current;
           const ctx = canvas.getContext('2d');
           if (!ctx) return;
@@ -243,7 +260,7 @@ function LazyPdfPage({
         try { renderTask.cancel(); } catch {}
       }
     };
-  }, [shouldRender, pdfDoc, pageNumber, zoom]);
+  }, [shouldRender, pdfDoc, pageNumber, renderScale, isCompact]);
 
   return (
     <div
@@ -296,11 +313,32 @@ function StaticPdfViewer({
   watermarkLabel: string;
   onBlocked: () => void;
 }) {
+  const viewerRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(
+    typeof window !== 'undefined' ? Math.min(window.innerWidth - 32, 820) : 680
+  );
   const [pdfDoc, setPdfDoc] = useState<any>(null);
   const [numPages, setNumPages] = useState(0);
-  const [pageDims, setPageDims] = useState({ width: 680, height: 920 });
+  const [naturalDims, setNaturalDims] = useState({ width: 595, height: 842 });
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    const el = viewerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.clientWidth;
+      if (w > 120) setContainerWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(measure);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -318,9 +356,9 @@ function StaticPdfViewer({
       .then(async (doc: any) => {
         if (cancelled) return;
         const firstPage = await doc.getPage(1);
-        const vp = firstPage.getViewport({ scale: 1.25 });
+        const vp = firstPage.getViewport({ scale: 1 });
         if (cancelled) return;
-        setPageDims({ width: Math.floor(vp.width), height: Math.floor(vp.height) });
+        setNaturalDims({ width: Math.floor(vp.width), height: Math.floor(vp.height) });
         setPdfDoc(doc);
         setNumPages(doc.numPages || 1);
         onNumPages(doc.numPages || 1);
@@ -345,18 +383,23 @@ function StaticPdfViewer({
 
   if (errorMsg) {
     return (
-      <div className={`p-8 rounded-xl border text-center text-sm space-y-2 ${darkMode ? 'bg-[#252422] border-[#353330]' : 'bg-white border-[#E6DFD3]'}`}>
+      <div className={`p-6 sm:p-8 rounded-xl border text-center text-sm space-y-2 ${darkMode ? 'bg-[#252422] border-[#353330]' : 'bg-white border-[#E6DFD3]'}`}>
         <p className="font-medium text-amber-600 dark:text-amber-400">{errorMsg}</p>
       </div>
     );
   }
 
-  const scaledW = Math.floor(pageDims.width * (zoom / 100));
-  const scaledH = Math.floor(pageDims.height * (zoom / 100));
+  const isCompact = containerWidth < 680;
+  const horizontalPad = isCompact ? 16 : 48;
+  const fitScale = Math.min(1.25, Math.max(0.45, (containerWidth - horizontalPad) / Math.max(200, naturalDims.width)));
+  const renderScale = fitScale * (zoom / 100);
+  const scaledW = Math.floor(naturalDims.width * renderScale);
+  const scaledH = Math.floor(naturalDims.height * renderScale);
 
   return (
     <div
-      className={`relative protected-content rounded-xl border p-4 sm:p-6 overflow-x-auto flex flex-col items-center gap-5 min-h-[65vh] ${darkMode ? 'bg-[#262522] border-[#3C3A36]' : 'bg-[#F0ECE2] border-[#DFD7C8]'}`}
+      ref={viewerRef}
+      className={`relative protected-content ios-scroll rounded-xl border p-2 sm:p-6 overflow-x-auto flex flex-col items-center gap-3 sm:gap-5 min-h-[60dvh] ${darkMode ? 'bg-[#262522] border-[#3C3A36]' : 'bg-[#F0ECE2] border-[#DFD7C8]'}`}
       onContextMenu={(e) => { e.preventDefault(); onBlocked(); }}
     >
       <WatermarkOverlay label={watermarkLabel} />
@@ -366,9 +409,10 @@ function StaticPdfViewer({
           key={`${pdfPath}-${idx + 1}`}
           pdfDoc={pdfDoc}
           pageNumber={idx + 1}
-          zoom={zoom}
+          renderScale={renderScale}
           estWidth={scaledW}
           estHeight={scaledH}
+          isCompact={isCompact}
           darkMode={darkMode}
           onVisible={onPageChange}
           onBlocked={onBlocked}
@@ -426,7 +470,7 @@ function ProtectedHtmlViewer({
 
   if (errorMsg) {
     return (
-      <div className={`p-8 rounded-xl border text-center text-sm space-y-2 ${darkMode ? 'bg-[#252422] border-[#353330]' : 'bg-white border-[#E6DFD3]'}`}>
+      <div className={`p-6 sm:p-8 rounded-xl border text-center text-sm space-y-2 ${darkMode ? 'bg-[#252422] border-[#353330]' : 'bg-white border-[#E6DFD3]'}`}>
         <p className="font-medium text-amber-600 dark:text-amber-400">{errorMsg}</p>
       </div>
     );
@@ -439,18 +483,20 @@ function ProtectedHtmlViewer({
     >
       <WatermarkOverlay label={watermarkLabel} />
       {loading ? (
-        <div className={`h-[76vh] flex items-center justify-center text-xs ${darkMode ? 'bg-[#262522] text-[#A8A298]' : 'bg-[#F0ECE2] text-[#6E685F]'}`}>
+        <div className={`h-[62dvh] sm:h-[74dvh] flex items-center justify-center text-xs ${darkMode ? 'bg-[#262522] text-[#A8A298]' : 'bg-[#F0ECE2] text-[#6E685F]'}`}>
           Đang tải tài liệu HTML...
         </div>
       ) : (
-        <iframe
-          ref={iframeRef}
-          onLoad={onLoad}
-          title={title}
-          srcDoc={srcDoc}
-          sandbox="allow-scripts allow-same-origin"
-          className="w-full h-[76vh] bg-white block"
-        />
+        <div className="ios-scroll overflow-auto h-[64dvh] sm:h-[74dvh] w-full">
+          <iframe
+            ref={iframeRef}
+            onLoad={onLoad}
+            title={title}
+            srcDoc={srcDoc}
+            sandbox="allow-scripts allow-same-origin"
+            className="w-full h-full min-h-[64dvh] sm:min-h-[74dvh] bg-white block border-0"
+          />
+        </div>
       )}
     </div>
   );
@@ -458,7 +504,11 @@ function ProtectedHtmlViewer({
 
 export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => safeStorageGet(STORAGE_KEYS.THEME, false));
-  useEffect(() => { safeStorageSet(STORAGE_KEYS.THEME, darkMode); }, [darkMode]);
+  useEffect(() => {
+    safeStorageSet(STORAGE_KEYS.THEME, darkMode);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', darkMode ? '#1A1918' : '#FAF8F4');
+  }, [darkMode]);
 
   const [users, setUsers] = useState<UserAccount[]>(() => safeStorageGet<UserAccount[]>(STORAGE_KEYS.USERS, []));
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
@@ -507,7 +557,9 @@ export default function App() {
   const [duration, setDuration] = useState(0);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isLooping, setIsLooping] = useState(false);
-  const [playerMinimized, setPlayerMinimized] = useState(false);
+  const [playerMinimized, setPlayerMinimized] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
   const [audioError, setAudioError] = useState('');
 
   const showBlockedNotice = useCallback(() => {
@@ -835,7 +887,6 @@ export default function App() {
       return;
     }
 
-    // Local fallback when Supabase env is not set
     if (authMode === 'login') {
       const found = users.find((u) => u.email.toLowerCase() === em && u.password === authPassword);
       if (!found) return setAuthError('Sai email hoặc mật khẩu.');
@@ -869,7 +920,7 @@ export default function App() {
 
   if (authChecking) {
     return (
-      <div className={`min-h-screen flex items-center justify-center p-4 text-sm ${theme.bgMain}`}>
+      <div className={`app-shell safe-top safe-bottom flex items-center justify-center p-4 text-sm ${theme.bgMain}`}>
         Đang kiểm tra phiên đăng nhập...
       </div>
     );
@@ -877,29 +928,29 @@ export default function App() {
 
   if (!currentUser) {
     return (
-      <div className={`min-h-screen flex items-center justify-center p-4 ${theme.bgMain}`}>
-        <div className={`w-full max-w-md rounded-2xl border p-7 shadow-sm ${theme.bgSurface}`}>
+      <div className={`min-h-[100dvh] safe-top safe-bottom flex items-center justify-center p-4 ${theme.bgMain}`}>
+        <div className={`w-full max-w-md rounded-2xl border p-6 sm:p-7 shadow-sm ${theme.bgSurface}`}>
           <div className="flex items-center gap-3 mb-5">
-            <div className={`w-11 h-11 rounded-xl flex items-center justify-center ${theme.accentBg}`}><BookOpen className="w-5 h-5" /></div>
-            <div>
-              <h1 className="text-lg font-semibold">Thư Viện Đương Đại</h1>
+            <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${theme.accentBg}`}><BookOpen className="w-5 h-5" /></div>
+            <div className="min-w-0">
+              <h1 className="text-lg font-semibold truncate">Thư Viện Đương Đại</h1>
               <p className={`text-xs ${theme.textMuted}`}>當代中文課程 · 6 Quyển (SGK, SBT & Audio)</p>
             </div>
           </div>
           <form onSubmit={handleAuthSubmit} className="space-y-3">
             {authMode === 'register' && (
-              <input type="text" placeholder="Họ và tên" value={authName} onChange={(e) => setAuthName(e.target.value)} className={`w-full px-3 py-2 rounded-lg border text-sm ${theme.bgInput}`} />
+              <input type="text" placeholder="Họ và tên" value={authName} onChange={(e) => setAuthName(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
             )}
-            <input type="email" placeholder="Email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} className={`w-full px-3 py-2 rounded-lg border text-sm ${theme.bgInput}`} />
-            <input type="password" placeholder="Mật khẩu" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} className={`w-full px-3 py-2 rounded-lg border text-sm ${theme.bgInput}`} />
+            <input type="email" inputMode="email" autoCapitalize="none" placeholder="Email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
+            <input type="password" placeholder="Mật khẩu" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
             {authError && <p className="text-xs text-red-500">{authError}</p>}
             {authInfo && <p className="text-xs text-emerald-600">{authInfo}</p>}
-            <button type="submit" disabled={authSubmitting} className={`w-full py-2.5 rounded-lg text-sm font-medium disabled:opacity-60 ${theme.accentBg}`}>
+            <button type="submit" disabled={authSubmitting} className={`w-full py-2.5 rounded-lg text-sm font-medium touch-manipulation disabled:opacity-60 ${theme.accentBg}`}>
               {authSubmitting ? 'Đang xử lý...' : authMode === 'login' ? 'Đăng nhập' : 'Đăng ký'}
             </button>
           </form>
           <div className="mt-4 flex flex-col gap-2">
-            <button type="button" onClick={() => { setAuthMode((m) => (m === 'login' ? 'register' : 'login')); setAuthError(''); setAuthInfo(''); }} className={`text-xs underline ${theme.textMuted}`}>
+            <button type="button" onClick={() => { setAuthMode((m) => (m === 'login' ? 'register' : 'login')); setAuthError(''); setAuthInfo(''); }} className={`text-xs py-1 underline touch-manipulation ${theme.textMuted}`}>
               {authMode === 'login' ? 'Chưa có tài khoản? Đăng ký mới' : 'Đã có tài khoản? Đăng nhập'}
             </button>
           </div>
@@ -916,25 +967,25 @@ export default function App() {
   const watermarkText = `${currentUser.name} · ${currentUser.email}`;
 
   const renderSidebar = () => (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full safe-top safe-bottom">
       <div className={`px-4 py-3.5 border-b flex items-center justify-between ${theme.borderSubtle}`}>
         <div className="flex items-center gap-2"><BookMarked className={`w-5 h-5 ${theme.accentText}`} /><span className="text-sm font-semibold">Giáo trình Đương Đại</span></div>
-        <button type="button" onClick={() => setMobileDrawerOpen(false)} className="lg:hidden p-1"><X className="w-4 h-4" /></button>
+        <button type="button" onClick={() => setMobileDrawerOpen(false)} className="lg:hidden p-2 -mr-1 touch-manipulation" aria-label="Đóng mục lục"><X className="w-5 h-5" /></button>
       </div>
       <div className={`p-3 border-b space-y-2.5 ${theme.borderSubtle}`}>
         <div className="relative">
-          <Search className={`w-4 h-4 absolute left-2.5 top-2 ${theme.textMuted}`} />
-          <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Tìm quyển, SGK, SBT..." className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-xs ${theme.bgInput}`} />
+          <Search className={`w-4 h-4 absolute left-2.5 top-2.5 sm:top-2 ${theme.textMuted}`} />
+          <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Tìm quyển, SGK, SBT..." className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-base sm:text-xs ${theme.bgInput}`} />
         </div>
         <div className="text-[11px] flex justify-between"><span className={theme.textMuted}>Tiến độ</span><span>{progress.completedIds.length}/{allBooks.length} ({totalPct}%)</span></div>
         <div className="h-1.5 rounded-full bg-current/10 overflow-hidden"><div className="h-full bg-[#2B5B84]" style={{ width: `${totalPct}%` }} /></div>
       </div>
-      <div className="flex-1 overflow-y-auto p-2 space-y-1">
+      <div className="flex-1 overflow-y-auto ios-scroll p-2 space-y-1">
         {filteredVolumes.map((vol) => {
           const open = Boolean(normalizedQ || expandedVolumes[vol.id]);
           return (
             <div key={vol.id}>
-              <button type="button" onClick={() => setExpandedVolumes((p) => ({ ...p, [vol.id]: !p[vol.id] }))} className={`w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs font-semibold ${theme.bgSurfaceHover}`}>
+              <button type="button" onClick={() => setExpandedVolumes((p) => ({ ...p, [vol.id]: !p[vol.id] }))} className={`w-full flex items-center justify-between px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold touch-manipulation ${theme.bgSurfaceHover}`}>
                 <span className="flex items-center gap-1">{open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}{vol.titleVi} ({vol.cefr})</span>
                 <span className={theme.textMuted}>{vol.books.filter((b) => progress.completedIds.includes(b.id)).length}/{vol.books.length}</span>
               </button>
@@ -943,8 +994,8 @@ export default function App() {
                   {vol.books.map((book) => {
                     const done = progress.completedIds.includes(book.id);
                     return (
-                      <button key={book.id} type="button" onClick={() => selectBook(book)} className={`w-full text-left px-2 py-1.5 rounded-lg flex items-start gap-2 text-xs ${book.id === activeBook?.id ? theme.bgActive : theme.bgSurfaceHover}`}>
-                        {done ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" /> : <Circle className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${theme.textMuted}`} />}
+                      <button key={book.id} type="button" onClick={() => selectBook(book)} className={`w-full text-left px-2.5 py-2 sm:py-1.5 rounded-lg flex items-start gap-2 text-xs touch-manipulation ${book.id === activeBook?.id ? theme.bgActive : theme.bgSurfaceHover}`}>
+                        {done ? <CheckCircle2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0 mt-0.5" /> : <Circle className={`w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 mt-0.5 ${theme.textMuted}`} />}
                         <div className="min-w-0">
                           <div className="truncate font-medium">{book.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập'}</div>
                           {book.audioTracks.length > 0 && (
@@ -964,17 +1015,17 @@ export default function App() {
       </div>
       <div className={`p-3 border-t space-y-2 ${theme.borderSubtle}`}>
         <div className="flex items-center justify-between text-xs">
-          <span className="truncate flex items-center gap-1.5"><User className="w-3.5 h-3.5" />{currentUser.name}</span>
-          <button type="button" onClick={handleLogout} title="Đăng xuất"><LogOut className="w-4 h-4" /></button>
+          <span className="truncate flex items-center gap-1.5"><User className="w-3.5 h-3.5 shrink-0" />{currentUser.name}</span>
+          <button type="button" onClick={handleLogout} title="Đăng xuất" className="p-1.5 touch-manipulation"><LogOut className="w-4 h-4" /></button>
         </div>
       </div>
     </div>
   );
 
   return (
-    <div className={`h-screen flex overflow-hidden ${theme.bgMain}`}>
+    <div className={`app-shell flex overflow-hidden ${theme.bgMain}`}>
       {protectionToast && (
-        <div className="fixed top-4 right-4 z-[60] max-w-sm rounded-xl border px-3.5 py-2.5 shadow-lg text-xs flex items-center gap-2 bg-[#2C2A29] text-[#FAF8F4] border-[#4A4642]">
+        <div className="fixed top-4 right-4 left-4 sm:left-auto z-[60] max-w-sm rounded-xl border px-3.5 py-2.5 shadow-lg text-xs flex items-center gap-2 bg-[#2C2A29] text-[#FAF8F4] border-[#4A4642]">
           <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
           <span>{protectionToast}</span>
         </div>
@@ -982,46 +1033,66 @@ export default function App() {
 
       {sidebarOpen && <aside className={`hidden lg:flex w-[285px] shrink-0 border-r flex-col ${theme.bgSidebar}`}>{renderSidebar()}</aside>}
       {mobileDrawerOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
-          <div className="fixed inset-0 bg-black/40" onClick={() => setMobileDrawerOpen(false)} />
-          <aside className={`relative z-50 w-[285px] max-w-[85vw] h-full border-r flex-col flex ${theme.bgSidebar}`}>{renderSidebar()}</aside>
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-black/45" onClick={() => setMobileDrawerOpen(false)} />
+          <aside className={`relative z-50 w-[290px] max-w-[85vw] h-[100dvh] border-r flex-col flex ${theme.bgSidebar}`}>{renderSidebar()}</aside>
         </div>
       )}
-      <div className="flex-1 flex flex-col min-w-0 relative">
-        <header className={`h-14 shrink-0 border-b px-4 flex items-center justify-between gap-2 ${theme.bgSurface}`}>
-          <div className="flex items-center gap-2 min-w-0">
-            <button type="button" onClick={() => setMobileDrawerOpen(true)} className="lg:hidden p-1.5"><PanelLeftOpen className="w-4 h-4" /></button>
-            <button type="button" onClick={() => setSidebarOpen((o) => !o)} className="hidden lg:inline-flex p-1.5">{sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}</button>
-            <span className="text-sm font-semibold truncate">{activeVolume.titleVi} · {activeBook?.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập'}</span>
+
+      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        <header className={`safe-top shrink-0 border-b px-2.5 sm:px-4 min-h-[3.25rem] py-1.5 flex items-center justify-between gap-1.5 sm:gap-2 ${theme.bgSurface}`}>
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <button type="button" onClick={() => setMobileDrawerOpen(true)} className="lg:hidden p-2 -ml-1 rounded-lg touch-manipulation" aria-label="Mở mục lục">
+              <PanelLeftOpen className="w-5 h-5" />
+            </button>
+            <button type="button" onClick={() => setSidebarOpen((o) => !o)} className="hidden lg:inline-flex p-1.5 rounded-lg touch-manipulation" aria-label="Ẩn/hiện mục lục">
+              {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+            </button>
+            <span className="text-xs sm:text-sm font-semibold truncate">
+              {activeVolume.titleVi} · {activeBook?.bookType === 'sgk' ? 'SGK' : 'SBT'}
+            </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {activeBook?.htmlPath && activeBook?.pdfPath && (
-              <div className={`inline-flex p-0.5 rounded-lg border text-xs ${theme.bgSidebar}`}>
-                <button type="button" onClick={() => setViewFormat('html')} className={`px-2 py-1 rounded ${viewFormat === 'html' ? theme.bgSurface : theme.textMuted}`}>Bản HTML</button>
-                <button type="button" onClick={() => setViewFormat('pdf')} className={`px-2 py-1 rounded ${viewFormat === 'pdf' ? theme.bgSurface : theme.textMuted}`}>Bản PDF</button>
+              <div className={`inline-flex p-0.5 rounded-lg border text-[11px] sm:text-xs ${theme.bgSidebar}`}>
+                <button type="button" onClick={() => setViewFormat('html')} className={`px-2 py-1 rounded touch-manipulation ${viewFormat === 'html' ? theme.bgSurface : theme.textMuted}`}>HTML</button>
+                <button type="button" onClick={() => setViewFormat('pdf')} className={`px-2 py-1 rounded touch-manipulation ${viewFormat === 'pdf' ? theme.bgSurface : theme.textMuted}`}>PDF</button>
               </div>
             )}
-            <button type="button" onClick={() => updateProgress((p) => ({ ...p, completedIds: p.completedIds.includes(activeBook.id) ? p.completedIds.filter((i) => i !== activeBook.id) : [...p.completedIds, activeBook.id] }))} className={`px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1 ${theme.bgSurface}`}>
-              <Check className="w-3.5 h-3.5" /> {progress.completedIds.includes(activeBook.id) ? 'Đã học' : 'Đánh dấu'}
+            <button
+              type="button"
+              onClick={() => updateProgress((p) => ({ ...p, completedIds: p.completedIds.includes(activeBook.id) ? p.completedIds.filter((i) => i !== activeBook.id) : [...p.completedIds, activeBook.id] }))}
+              className={`px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1 touch-manipulation ${progress.completedIds.includes(activeBook.id) ? theme.accentSoft : theme.bgSurface}`}
+              title={progress.completedIds.includes(activeBook.id) ? 'Đã học' : 'Đánh dấu đã học'}
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{progress.completedIds.includes(activeBook.id) ? 'Đã học' : 'Đánh dấu'}</span>
             </button>
-            <button type="button" onClick={() => setDarkMode((d) => !d)} className={`p-2 rounded-lg border ${theme.bgSurface}`}>{darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}</button>
+            <button type="button" onClick={() => setDarkMode((d) => !d)} className={`p-2 rounded-lg border touch-manipulation ${theme.bgSurface}`} aria-label="Đổi giao diện sáng/tối">
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
           </div>
         </header>
 
         <main
           ref={readerMainRef}
-          onContextMenu={(e) => { e.preventDefault(); showBlockedNotice(); }}
-          className="flex-1 overflow-y-auto p-4 sm:p-6 pb-40 protected-content"
+          onContextMenu={(e) => {
+            const tag = (e.target as HTMLElement)?.tagName;
+            if (tag === 'INPUT' || tag === 'SELECT' || tag === 'BUTTON') return;
+            e.preventDefault();
+            showBlockedNotice();
+          }}
+          className="flex-1 overflow-y-auto ios-scroll p-2.5 sm:p-6 protected-content"
         >
-          <div className="max-w-4xl mx-auto space-y-4">
+          <div className="max-w-4xl mx-auto space-y-3 sm:space-y-4">
             {viewFormat === 'html' && activeBook?.htmlPath ? (
               <>
-                <div className={`sticky top-0 z-10 p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
-                  <span className={`text-[11px] ${theme.textMuted}`}>Dùng Ctrl + cuộn chuột hoặc chụm 2 ngón tay để phóng to / thu nhỏ</span>
-                  <div className="flex items-center gap-1.5 text-xs">
-                    <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1 border rounded" aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline" title="Đặt lại 100%">{pdfZoom}%</button>
-                    <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1 border rounded" aria-label="Phóng to"><ZoomIn className="w-3.5 h-3.5" /></button>
+                <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex items-center justify-between gap-2 ${theme.bgSurface}`}>
+                  <span className={`text-[11px] truncate ${theme.textMuted}`}>Chụm 2 ngón tay hoặc bấm +/- để thu phóng</span>
+                  <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
+                    <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
+                    <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-3.5 h-3.5" /></button>
                   </div>
                 </div>
                 <ProtectedHtmlViewer
@@ -1036,22 +1107,26 @@ export default function App() {
               </>
             ) : activeBook?.pdfPath ? (
               <>
-                <div className={`sticky top-0 z-10 p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
-                  <span className="text-xs font-medium flex items-center gap-1.5 truncate max-w-[220px] sm:max-w-xs">
+                <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
+                  <span className="hidden sm:flex text-xs font-medium items-center gap-1.5 truncate max-w-xs">
                     <FileText className="w-4 h-4 text-amber-600 shrink-0" />
                     {activeBook.titleVi}
                   </span>
-                  <div className="flex items-center gap-2 text-xs">
-                    <button type="button" disabled={pdfPage <= 1} onClick={() => { const n = Math.max(1, pdfPage - 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1 border rounded disabled:opacity-30"><ChevronLeft className="w-3.5 h-3.5" /></button>
-                    <form onSubmit={(e) => { e.preventDefault(); const n = Math.max(1, Math.min(pdfNumPages, Number(pageInput) || 1)); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="inline-flex items-center gap-1">
-                      <span>Trang</span>
-                      <input type="text" inputMode="numeric" value={pageInput} onChange={(e) => setPageInput(e.target.value)} className={`w-12 text-center px-1 py-0.5 rounded border text-xs font-mono ${theme.bgInput}`} />
-                      <span>/ {pdfNumPages}</span>
-                    </form>
-                    <button type="button" disabled={pdfPage >= pdfNumPages} onClick={() => { const n = Math.min(pdfNumPages, pdfPage + 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1 border rounded disabled:opacity-30"><ChevronRight className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1 border rounded" aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline" title="Đặt lại 100%">{pdfZoom}%</button>
-                    <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1 border rounded" aria-label="Phóng to"><ZoomIn className="w-3.5 h-3.5" /></button>
+                  <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 text-xs">
+                    <div className="flex items-center gap-1">
+                      <button type="button" disabled={pdfPage <= 1} onClick={() => { const n = Math.max(1, pdfPage - 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                      <form onSubmit={(e) => { e.preventDefault(); const n = Math.max(1, Math.min(pdfNumPages, Number(pageInput) || 1)); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="inline-flex items-center gap-1">
+                        <span className="hidden sm:inline">Trang</span>
+                        <input type="text" inputMode="numeric" value={pageInput} onChange={(e) => setPageInput(e.target.value)} className={`w-12 text-center px-1 py-0.5 rounded border text-xs font-mono ${theme.bgInput}`} />
+                        <span className="whitespace-nowrap">/ {pdfNumPages}</span>
+                      </form>
+                      <button type="button" disabled={pdfPage >= pdfNumPages} onClick={() => { const n = Math.min(pdfNumPages, pdfPage + 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                      <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
+                      <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                    </div>
                   </div>
                 </div>
                 <StaticPdfViewer
@@ -1078,10 +1153,12 @@ export default function App() {
         </main>
 
         {currentTrack && (
-          <div className={`absolute bottom-0 left-0 right-0 border-t shadow-lg z-20 ${theme.bgSurface}`}>
+          <footer className={`shrink-0 safe-bottom border-t shadow-lg z-20 ${theme.bgSurface}`}>
             <audio
               ref={audioRef}
               src={currentTrack.audioPath}
+              playsInline
+              preload="metadata"
               controlsList="nodownload noplaybackrate"
               onContextMenu={(e) => { e.preventDefault(); showBlockedNotice(); }}
               onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration || 0); setAudioError(''); }}
@@ -1090,53 +1167,75 @@ export default function App() {
               onEnded={() => { if (!isLooping) setIsPlaying(false); }}
             />
             {playerMinimized ? (
-              <div className="px-4 py-2 flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2"><button type="button" onClick={togglePlay} className={`w-7 h-7 rounded-full flex items-center justify-center ${theme.accentBg}`}>{isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}</button><span>{currentTrack.title}</span></div>
-                <button type="button" onClick={() => setPlayerMinimized(false)}><ChevronUp className="w-4 h-4" /></button>
+              <div className="px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <button type="button" onClick={togglePlay} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 touch-manipulation ${theme.accentBg}`}>
+                    {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+                  </button>
+                  <span className="truncate font-medium">
+                    {currentTrack.group ? `${currentTrack.group} · ${currentTrack.title}` : currentTrack.title}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="font-mono text-[11px] opacity-70">{formatTime(currentTime)}</span>
+                  <button type="button" onClick={() => setPlayerMinimized(false)} className="p-1.5 rounded-lg border touch-manipulation" aria-label="Mở rộng trình phát">
+                    <ChevronUp className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ) : (
-              <div className="max-w-4xl mx-auto px-4 py-3 space-y-2">
+              <div className="max-w-4xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 space-y-2">
                 <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
-                    <Volume2 className={`w-4 h-4 shrink-0 ${theme.accentText}`} />
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap sm:flex-nowrap">
+                    <Volume2 className={`w-4 h-4 shrink-0 hidden sm:block ${theme.accentText}`} />
                     {audioGroups.length > 0 && (
-                      <select value={selectedAudioGroup} onChange={(e) => { setSelectedAudioGroup(e.target.value); setTrackIndex(0); setIsPlaying(false); setAudioError(''); }} className={`rounded border px-2 py-1 text-xs ${theme.bgInput}`}>
+                      <select
+                        value={selectedAudioGroup}
+                        onChange={(e) => { setSelectedAudioGroup(e.target.value); setTrackIndex(0); setIsPlaying(false); setAudioError(''); }}
+                        className={`rounded border px-2 py-1 text-xs max-w-[125px] sm:max-w-[150px] ${theme.bgInput}`}
+                      >
                         <option value="ALL">Tất cả ({activeBook.audioTracks.length})</option>
                         {audioGroups.map((g) => <option key={g} value={g}>{g}</option>)}
                       </select>
                     )}
-                    <button type="button" disabled={trackIndex <= 0} onClick={() => { setTrackIndex((i) => Math.max(0, i - 1)); setIsPlaying(false); setAudioError(''); }} className="p-1 border rounded disabled:opacity-30"><SkipBack className="w-3.5 h-3.5" /></button>
-                    <select value={trackIndex} onChange={(e) => { setTrackIndex(Number(e.target.value)); setIsPlaying(false); setAudioError(''); }} className={`rounded border px-2 py-1 text-xs max-w-[200px] truncate ${theme.bgInput}`}>
-                      {visibleTracks.map((t, idx) => <option key={t.id} value={idx}>{t.group && selectedAudioGroup === 'ALL' ? `${t.group} · ${t.title}` : t.title}</option>)}
-                    </select>
-                    <button type="button" disabled={trackIndex >= visibleTracks.length - 1} onClick={() => { setTrackIndex((i) => Math.min(visibleTracks.length - 1, i + 1)); setIsPlaying(false); setAudioError(''); }} className="p-1 border rounded disabled:opacity-30"><SkipForward className="w-3.5 h-3.5" /></button>
+                    <div className="flex items-center gap-1 min-w-0 flex-1">
+                      <button type="button" disabled={trackIndex <= 0} onClick={() => { setTrackIndex((i) => Math.max(0, i - 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipBack className="w-3.5 h-3.5" /></button>
+                      <select
+                        value={trackIndex}
+                        onChange={(e) => { setTrackIndex(Number(e.target.value)); setIsPlaying(false); setAudioError(''); }}
+                        className={`rounded border px-2 py-1 text-xs min-w-0 flex-1 sm:max-w-[220px] truncate ${theme.bgInput}`}
+                      >
+                        {visibleTracks.map((t, idx) => <option key={t.id} value={idx}>{t.group && selectedAudioGroup === 'ALL' ? `${t.group} · ${t.title}` : t.title}</option>)}
+                      </select>
+                      <button type="button" disabled={trackIndex >= visibleTracks.length - 1} onClick={() => { setTrackIndex((i) => Math.min(visibleTracks.length - 1, i + 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipForward className="w-3.5 h-3.5" /></button>
+                    </div>
                   </div>
-                  <button type="button" onClick={() => setPlayerMinimized(true)}><ChevronDown className="w-4 h-4" /></button>
+                  <button type="button" onClick={() => setPlayerMinimized(true)} className="p-1.5 rounded-lg border shrink-0 touch-manipulation" aria-label="Thu gọn trình phát"><ChevronDown className="w-4 h-4" /></button>
                 </div>
                 {audioError && <p className="text-[11px] text-amber-600">{audioError}</p>}
                 <div className="flex items-center gap-2 text-[11px] font-mono">
-                  <span>{formatTime(currentTime)}</span>
-                  <input type="range" min={0} max={duration || 1} step={0.1} value={currentTime} onChange={(e) => { if (audioRef.current) audioRef.current.currentTime = Number(e.target.value); setCurrentTime(Number(e.target.value)); }} className="flex-1 accent-[#2B5B84]" />
-                  <span>{formatTime(duration)}</span>
+                  <span className="w-10 text-right">{formatTime(currentTime)}</span>
+                  <input type="range" min={0} max={duration || 1} step={0.1} value={currentTime} onChange={(e) => { if (audioRef.current) audioRef.current.currentTime = Number(e.target.value); setCurrentTime(Number(e.target.value)); }} className="flex-1 accent-[#2B5B84] h-2 touch-manipulation" />
+                  <span className="w-10">{formatTime(duration)}</span>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => seekBy(-10)} className="px-2 py-1 border rounded text-[11px]">-10s</button>
-                    <button type="button" onClick={() => seekBy(-5)} className="px-2 py-1 border rounded text-[11px] inline-flex items-center gap-0.5"><RotateCcw className="w-3 h-3" />5s</button>
-                    <button type="button" onClick={togglePlay} className={`w-9 h-9 rounded-full flex items-center justify-center mx-1 ${theme.accentBg}`}>{isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}</button>
-                    <button type="button" onClick={() => seekBy(5)} className="px-2 py-1 border rounded text-[11px] inline-flex items-center gap-0.5">5s<RotateCw className="w-3 h-3" /></button>
-                    <button type="button" onClick={() => seekBy(10)} className="px-2 py-1 border rounded text-[11px]">+10s</button>
+                    <button type="button" onClick={() => seekBy(-10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">-10s</button>
+                    <button type="button" onClick={() => seekBy(-5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation"><RotateCcw className="w-3 h-3" />5s</button>
+                    <button type="button" onClick={togglePlay} className={`w-9 h-9 rounded-full flex items-center justify-center mx-1 touch-manipulation ${theme.accentBg}`}>{isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}</button>
+                    <button type="button" onClick={() => seekBy(5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation">5s<RotateCw className="w-3 h-3" /></button>
+                    <button type="button" onClick={() => seekBy(10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">+10s</button>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px]">
+                  <div className="flex items-center gap-1 text-[11px]">
                     {[0.75, 1, 1.25, 1.5].map((r) => (
-                      <button key={r} type="button" onClick={() => setPlaybackRate(r)} className={`px-2 py-0.5 rounded border ${playbackRate === r ? theme.accentSoft : ''}`}>{r}x</button>
+                      <button key={r} type="button" onClick={() => setPlaybackRate(r)} className={`px-2 py-1 sm:py-0.5 rounded border touch-manipulation ${playbackRate === r ? theme.accentSoft : ''}`}>{r}x</button>
                     ))}
-                    <button type="button" onClick={() => setIsLooping((l) => !l)} className={`p-1.5 rounded border ${isLooping ? theme.accentSoft : ''}`}><Repeat className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => setIsLooping((l) => !l)} className={`p-1.5 rounded border touch-manipulation ${isLooping ? theme.accentSoft : ''}`} aria-label="Lặp lại"><Repeat className="w-3.5 h-3.5" /></button>
                   </div>
                 </div>
               </div>
             )}
-          </div>
+          </footer>
         )}
       </div>
     </div>
