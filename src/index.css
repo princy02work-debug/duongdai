@@ -47,11 +47,32 @@ body,
   }
 }
 
+.print-only-watermark {
+  display: none;
+}
+
 @media print {
-  html,
-  body,
-  #root {
+  .screen-only-app {
     display: none !important;
     visibility: hidden !important;
+  }
+
+  .print-only-watermark {
+    display: flex !important;
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    background: #ffffff !important;
+    color: #1f2937 !important;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-around;
+    align-content: space-around;
+    gap: 2.5rem;
+    padding: 2rem;
+    overflow: hidden;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
   }
 }

@@ -4,12 +4,13 @@ import {
   ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen,
   Sun, Moon, LogOut, User, Play, Pause, RotateCcw, RotateCw,
   Repeat, ChevronUp, ZoomIn, ZoomOut, ChevronLeft, X, BookMarked,
-  Check, Volume2, SkipBack, SkipForward, ShieldAlert,
+  Check, Volume2, SkipBack, SkipForward, ShieldAlert, EyeOff,
 } from 'lucide-react';
 import { loadCurriculum, BookItem } from './data/loadCurriculum';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 
 const CURRICULUM_DATA = loadCurriculum();
+const COPYRIGHT_WATERMARK = 'Vui lòng đọc trên web không sao lưu. Cảm ơn.';
 
 interface UserAccount {
   id: string;
@@ -84,26 +85,56 @@ ${viewportMeta}
     pointer-events: none;
   }
   @media print {
-    html, body {
+    body > * {
       display: none !important;
       visibility: hidden !important;
+    }
+    body::before {
+      content: "${COPYRIGHT_WATERMARK}";
+      display: flex;
+      position: fixed;
+      inset: 0;
+      align-items: center;
+      justify-content: center;
+      font-family: system-ui, sans-serif;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #6b7280;
+      transform: rotate(-24deg);
+      text-align: center;
     }
   }
 </style>
 <script id="duongdai-protect-js">
   (function () {
-    function notifyBlocked() {
-      try { window.parent.postMessage({ type: 'DUONGDAI_BLOCKED_ACTION' }, '*'); } catch (e) {}
+    function notifyBlocked(reason) {
+      try { window.parent.postMessage({ type: 'DUONGDAI_BLOCKED_ACTION', reason: reason || 'general' }, '*'); } catch (e) {}
     }
-    window.print = function () { notifyBlocked(); };
-    document.addEventListener('contextmenu', function (e) { e.preventDefault(); notifyBlocked(); }, true);
-    document.addEventListener('copy', function (e) { e.preventDefault(); notifyBlocked(); }, true);
-    document.addEventListener('cut', function (e) { e.preventDefault(); notifyBlocked(); }, true);
+    window.print = function () { notifyBlocked('print'); };
+    document.addEventListener('contextmenu', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
+    document.addEventListener('copy', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
+    document.addEventListener('cut', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
     document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
-    window.addEventListener('beforeprint', function (e) { e.preventDefault(); notifyBlocked(); }, true);
+    window.addEventListener('beforeprint', function (e) { e.preventDefault(); notifyBlocked('print'); }, true);
+    document.addEventListener('keyup', function (e) {
+      if ((e.key || '') === 'PrintScreen') {
+        e.preventDefault();
+        notifyBlocked('screenshot');
+      }
+    }, true);
     document.addEventListener('keydown', function (e) {
       var k = (e.key || '').toLowerCase();
       var ctrl = e.ctrlKey || e.metaKey;
+      var isShot =
+        e.key === 'PrintScreen' ||
+        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's'));
+      if (isShot) {
+        e.preventDefault();
+        e.stopPropagation();
+        notifyBlocked('screenshot');
+        return;
+      }
       if (
         (ctrl && (k === 'p' || k === 's' || k === 'u' || k === 'c')) ||
         k === 'f12' ||
@@ -111,7 +142,7 @@ ${viewportMeta}
       ) {
         e.preventDefault();
         e.stopPropagation();
-        notifyBlocked();
+        notifyBlocked(k === 'p' ? 'print' : 'general');
       }
     }, true);
   })();
@@ -150,25 +181,6 @@ function loadPdfJs(): Promise<any> {
   return pdfJsLoadPromise;
 }
 
-function WatermarkOverlay({ label }: { label: string }) {
-  return (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none select-none absolute inset-0 overflow-hidden z-[5] opacity-[0.045] flex flex-wrap items-center justify-around gap-12 sm:gap-16 p-6 sm:p-8"
-    >
-      {Array.from({ length: 6 }).map((_, idx) => (
-        <span
-          key={idx}
-          className="text-xs sm:text-base font-semibold tracking-wider whitespace-nowrap text-current"
-          style={{ transform: 'rotate(-24deg)' }}
-        >
-          {label}
-        </span>
-      ))}
-    </div>
-  );
-}
-
 function LazyPdfPage({
   pdfDoc,
   pageNumber,
@@ -188,7 +200,7 @@ function LazyPdfPage({
   isCompact: boolean;
   darkMode: boolean;
   onVisible: (p: number) => void;
-  onBlocked: () => void;
+  onBlocked: (reason?: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -236,7 +248,6 @@ function LazyPdfPage({
         .getPage(pageNumber)
         .then((pdfPageObj: any) => {
           if (cancelled || !canvasRef.current) return;
-          // Giới hạn DPR trên iPhone/iPad để tránh chạm trần bộ nhớ Canvas của Safari iOS
           const maxDpr = isCompact ? 1.5 : 2;
           const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
           const viewport = pdfPageObj.getViewport({ scale: renderScale * dpr });
@@ -268,13 +279,13 @@ function LazyPdfPage({
       id={`pdf-page-${pageNumber}`}
       style={{ minHeight: `${estHeight}px`, minWidth: `${estWidth}px` }}
       className="flex flex-col items-center justify-center relative"
-      onContextMenu={(e) => { e.preventDefault(); onBlocked(); }}
+      onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
       onDragStart={(e) => e.preventDefault()}
     >
       {shouldRender ? (
         <canvas
           ref={canvasRef}
-          onContextMenu={(e) => { e.preventDefault(); onBlocked(); }}
+          onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
           onDragStart={(e) => e.preventDefault()}
           className="shadow-md rounded bg-white max-w-none block select-none"
         />
@@ -300,7 +311,6 @@ function StaticPdfViewer({
   jumpToPage,
   jumpSignal,
   darkMode,
-  watermarkLabel,
   onBlocked,
 }: {
   pdfPath: string;
@@ -310,8 +320,7 @@ function StaticPdfViewer({
   jumpToPage: number;
   jumpSignal: number;
   darkMode: boolean;
-  watermarkLabel: string;
-  onBlocked: () => void;
+  onBlocked: (reason?: string) => void;
 }) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(
@@ -400,9 +409,8 @@ function StaticPdfViewer({
     <div
       ref={viewerRef}
       className={`relative protected-content ios-scroll rounded-xl border p-2 sm:p-6 overflow-x-auto flex flex-col items-center gap-3 sm:gap-5 min-h-[60dvh] ${darkMode ? 'bg-[#262522] border-[#3C3A36]' : 'bg-[#F0ECE2] border-[#DFD7C8]'}`}
-      onContextMenu={(e) => { e.preventDefault(); onBlocked(); }}
+      onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
     >
-      <WatermarkOverlay label={watermarkLabel} />
       {loading && <div className="py-12 text-xs opacity-75">Đang tải tài liệu PDF...</div>}
       {!loading && pdfDoc && Array.from({ length: numPages }, (_, idx) => (
         <LazyPdfPage
@@ -428,7 +436,6 @@ function ProtectedHtmlViewer({
   iframeRef,
   onLoad,
   darkMode,
-  watermarkLabel,
   onBlocked,
 }: {
   htmlPath: string;
@@ -436,8 +443,7 @@ function ProtectedHtmlViewer({
   iframeRef: React.RefObject<HTMLIFrameElement>;
   onLoad: () => void;
   darkMode: boolean;
-  watermarkLabel: string;
-  onBlocked: () => void;
+  onBlocked: (reason?: string) => void;
 }) {
   const [srcDoc, setSrcDoc] = useState<string>('');
   const [loading, setLoading] = useState(true);
@@ -479,9 +485,8 @@ function ProtectedHtmlViewer({
   return (
     <div
       className="relative protected-content rounded-xl border overflow-hidden bg-white"
-      onContextMenu={(e) => { e.preventDefault(); onBlocked(); }}
+      onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
     >
-      <WatermarkOverlay label={watermarkLabel} />
       {loading ? (
         <div className={`h-[62dvh] sm:h-[74dvh] flex items-center justify-center text-xs ${darkMode ? 'bg-[#262522] text-[#A8A298]' : 'bg-[#F0ECE2] text-[#6E685F]'}`}>
           Đang tải tài liệu HTML...
@@ -541,6 +546,10 @@ export default function App() {
   const [jumpSignal, setJumpSignal] = useState(0);
   const [pageInput, setPageInput] = useState('1');
   const [protectionToast, setProtectionToast] = useState('');
+  const [privacyShield, setPrivacyShield] = useState<{ active: boolean; message: string }>({
+    active: false,
+    message: '',
+  });
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const readerMainRef = useRef<HTMLElement | null>(null);
@@ -562,22 +571,51 @@ export default function App() {
   );
   const [audioError, setAudioError] = useState('');
 
-  const showBlockedNotice = useCallback(() => {
-    setProtectionToast('Tài liệu chỉ dùng để học trực tuyến — không hỗ trợ tải xuống hoặc in ấn.');
+  const showBlockedNotice = useCallback((reason: string = 'general') => {
+    const msg =
+      reason === 'screenshot'
+        ? 'Cảnh báo bản quyền: Nghiêm cấm chụp ảnh hoặc quay màn hình giáo trình!'
+        : reason === 'print'
+        ? 'Cảnh báo bản quyền: Không được phép in ấn hoặc xuất PDF tài liệu này!'
+        : 'Tài liệu chỉ dùng để học trực tuyến — cấm tải xuống, in ấn hoặc chụp màn hình.';
+    setProtectionToast(msg);
+    if (reason === 'screenshot' || reason === 'print') {
+      setPrivacyShield({
+        active: true,
+        message:
+          reason === 'print'
+            ? 'Thao tác in ấn đã bị chặn để bảo vệ bản quyền tài liệu.'
+            : 'Phát hiện thao tác chụp ảnh màn hình! Nội dung giáo trình đã được tạm ẩn để bảo vệ bản quyền.',
+      });
+      if (reason === 'screenshot') {
+        try { navigator.clipboard?.writeText(''); } catch {}
+      }
+    }
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setProtectionToast(''), 2800);
+    toastTimerRef.current = window.setTimeout(() => setProtectionToast(''), 3600);
   }, []);
 
-  // Global anti-print, anti-save, anti-devtools shortcuts
+  // Global anti-screenshot, anti-print, anti-save, anti-devtools & privacy curtain
   useEffect(() => {
     const originalPrint = window.print;
     window.print = () => {
-      showBlockedNotice();
+      showBlockedNotice('print');
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
       const k = (e.key || '').toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
+      const isScreenshotShortcut =
+        e.key === 'PrintScreen' ||
+        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's'));
+
+      if (isScreenshotShortcut) {
+        e.preventDefault();
+        e.stopPropagation();
+        showBlockedNotice('screenshot');
+        return;
+      }
+
       if (
         (ctrl && (k === 'p' || k === 's' || k === 'u')) ||
         k === 'f12' ||
@@ -585,32 +623,63 @@ export default function App() {
       ) {
         e.preventDefault();
         e.stopPropagation();
-        showBlockedNotice();
+        showBlockedNotice(k === 'p' ? 'print' : 'general');
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'PrintScreen') {
+        e.preventDefault();
+        showBlockedNotice('screenshot');
       }
     };
 
     const onBeforePrint = (e: Event) => {
       e.preventDefault();
-      showBlockedNotice();
+      showBlockedNotice('print');
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden && currentUser) {
+        setPrivacyShield({
+          active: true,
+          message: 'Nội dung giáo trình đã tự động ẩn khi rời màn hình để hạn chế chụp/ghi màn hình.',
+        });
+      }
+    };
+
+    const onWindowBlur = () => {
+      if (!currentUser) return;
+      if (document.activeElement === htmlIframeRef.current) return;
+      setPrivacyShield({
+        active: true,
+        message: 'Nội dung đã tạm ẩn khi mở ứng dụng khác hoặc công cụ chụp màn hình.',
+      });
     };
 
     const onMessage = (e: MessageEvent) => {
       if (e.data && e.data.type === 'DUONGDAI_BLOCKED_ACTION') {
-        showBlockedNotice();
+        showBlockedNotice(e.data.reason || 'general');
       }
     };
 
     window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('beforeprint', onBeforePrint, true);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('message', onMessage);
 
     return () => {
       window.print = originalPrint;
       window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('beforeprint', onBeforePrint, true);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('message', onMessage);
     };
-  }, [showBlockedNotice]);
+  }, [showBlockedNotice, currentUser]);
 
   // Supabase Auth session listener
   useEffect(() => {
@@ -906,6 +975,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
+    setPrivacyShield({ active: false, message: '' });
     if (supabase) {
       await supabase.auth.signOut();
     } else {
@@ -918,44 +988,76 @@ export default function App() {
     ? { bgMain: 'bg-[#1A1918] text-[#E6E2DA]', bgSidebar: 'bg-[#22211F] border-[#33312E]', bgSurface: 'bg-[#252422] border-[#353330]', bgSurfaceHover: 'hover:bg-[#2E2C29]', bgActive: 'bg-[#2E3842] text-[#E6E2DA]', bgInput: 'bg-[#1A1918] border-[#3A3834] text-[#E6E2DA]', textMuted: 'text-[#A8A298]', borderSubtle: 'border-[#33312E]', accentText: 'text-[#7BB0DF]', accentBg: 'bg-[#2B5B84] hover:bg-[#346C9C] text-[#FAF8F4]', accentSoft: 'bg-[#2B5B84]/20 text-[#8FC0EB] border-[#2B5B84]/40' }
     : { bgMain: 'bg-[#FAF8F4] text-[#2C2A29]', bgSidebar: 'bg-[#F3EFE6] border-[#E4DDD0]', bgSurface: 'bg-[#FFFFFF] border-[#E6DFD3]', bgSurfaceHover: 'hover:bg-[#EAE3D6]/70', bgActive: 'bg-[#E5EDF4] text-[#1D3E5A]', bgInput: 'bg-[#FAF8F4] border-[#DDD5C7] text-[#2C2A29]', textMuted: 'text-[#6E685F]', borderSubtle: 'border-[#E4DDD0]', accentText: 'text-[#2B5B84]', accentBg: 'bg-[#2B5B84] hover:bg-[#234A6C] text-[#FAF8F4]', accentSoft: 'bg-[#E8F0F7] text-[#2B5B84] border-[#C8DAEB]' };
 
+  const renderPrintOnlyWatermark = () => (
+    <div className="print-only-watermark" aria-hidden="true">
+      {Array.from({ length: 12 }).map((_, idx) => (
+        <span
+          key={idx}
+          style={{
+            transform: 'rotate(-24deg)',
+            fontSize: '18px',
+            fontWeight: 700,
+            letterSpacing: '0.08em',
+            opacity: 0.25,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {COPYRIGHT_WATERMARK}
+        </span>
+      ))}
+    </div>
+  );
+
   if (authChecking) {
     return (
-      <div className={`app-shell safe-top safe-bottom flex items-center justify-center p-4 text-sm ${theme.bgMain}`}>
-        Đang kiểm tra phiên đăng nhập...
-      </div>
+      <>
+        {renderPrintOnlyWatermark()}
+        <div className={`screen-only-app app-shell safe-top safe-bottom flex items-center justify-center p-4 text-sm ${theme.bgMain}`}>
+          Đang kiểm tra phiên đăng nhập...
+        </div>
+      </>
     );
   }
 
   if (!currentUser) {
     return (
-      <div className={`min-h-[100dvh] safe-top safe-bottom flex items-center justify-center p-4 ${theme.bgMain}`}>
-        <div className={`w-full max-w-md rounded-2xl border p-6 sm:p-7 shadow-sm ${theme.bgSurface}`}>
-          <div className="flex items-center gap-3 mb-5">
-            <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${theme.accentBg}`}><BookOpen className="w-5 h-5" /></div>
-            <div className="min-w-0">
-              <h1 className="text-lg font-semibold truncate">Thư Viện Đương Đại</h1>
-              <p className={`text-xs ${theme.textMuted}`}>當代中文課程 · 6 Quyển (SGK, SBT & Audio)</p>
+      <>
+        {renderPrintOnlyWatermark()}
+        <div className={`screen-only-app min-h-[100dvh] safe-top safe-bottom flex items-center justify-center p-4 ${theme.bgMain}`}>
+          <div className={`w-full max-w-md rounded-2xl border p-6 sm:p-7 shadow-sm ${theme.bgSurface}`}>
+            <div className="flex items-center gap-3 mb-5">
+              <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${theme.accentBg}`}><BookOpen className="w-5 h-5" /></div>
+              <div className="min-w-0">
+                <h1 className="text-lg font-semibold truncate">Thư Viện Đương Đại</h1>
+                <p className={`text-xs ${theme.textMuted}`}>當代中文課程 · 6 Quyển (SGK, SBT & Audio)</p>
+              </div>
+            </div>
+            <div className={`mb-4 rounded-xl border px-3 py-2.5 text-[11px] leading-relaxed flex items-start gap-2 ${darkMode ? 'bg-amber-950/30 border-amber-800/50 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-900'}`}>
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>
+                <strong>Lưu ý bản quyền:</strong> Tài liệu chỉ dùng để học trực tuyến. Nghiêm cấm tải xuống, in ấn, chụp ảnh hoặc quay màn hình dưới mọi hình thức.
+              </span>
+            </div>
+            <form onSubmit={handleAuthSubmit} className="space-y-3">
+              {authMode === 'register' && (
+                <input type="text" placeholder="Họ và tên" value={authName} onChange={(e) => setAuthName(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
+              )}
+              <input type="email" inputMode="email" autoCapitalize="none" placeholder="Email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
+              <input type="password" placeholder="Mật khẩu" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
+              {authError && <p className="text-xs text-red-500">{authError}</p>}
+              {authInfo && <p className="text-xs text-emerald-600">{authInfo}</p>}
+              <button type="submit" disabled={authSubmitting} className={`w-full py-2.5 rounded-lg text-sm font-medium touch-manipulation disabled:opacity-60 ${theme.accentBg}`}>
+                {authSubmitting ? 'Đang xử lý...' : authMode === 'login' ? 'Đăng nhập' : 'Đăng ký'}
+              </button>
+            </form>
+            <div className="mt-4 flex flex-col gap-2">
+              <button type="button" onClick={() => { setAuthMode((m) => (m === 'login' ? 'register' : 'login')); setAuthError(''); setAuthInfo(''); }} className={`text-xs py-1 underline touch-manipulation ${theme.textMuted}`}>
+                {authMode === 'login' ? 'Chưa có tài khoản? Đăng ký mới' : 'Đã có tài khoản? Đăng nhập'}
+              </button>
             </div>
           </div>
-          <form onSubmit={handleAuthSubmit} className="space-y-3">
-            {authMode === 'register' && (
-              <input type="text" placeholder="Họ và tên" value={authName} onChange={(e) => setAuthName(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
-            )}
-            <input type="email" inputMode="email" autoCapitalize="none" placeholder="Email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
-            <input type="password" placeholder="Mật khẩu" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
-            {authError && <p className="text-xs text-red-500">{authError}</p>}
-            {authInfo && <p className="text-xs text-emerald-600">{authInfo}</p>}
-            <button type="submit" disabled={authSubmitting} className={`w-full py-2.5 rounded-lg text-sm font-medium touch-manipulation disabled:opacity-60 ${theme.accentBg}`}>
-              {authSubmitting ? 'Đang xử lý...' : authMode === 'login' ? 'Đăng nhập' : 'Đăng ký'}
-            </button>
-          </form>
-          <div className="mt-4 flex flex-col gap-2">
-            <button type="button" onClick={() => { setAuthMode((m) => (m === 'login' ? 'register' : 'login')); setAuthError(''); setAuthInfo(''); }} className={`text-xs py-1 underline touch-manipulation ${theme.textMuted}`}>
-              {authMode === 'login' ? 'Chưa có tài khoản? Đăng ký mới' : 'Đã có tài khoản? Đăng nhập'}
-            </button>
-          </div>
         </div>
-      </div>
+      </>
     );
   }
 
@@ -964,7 +1066,6 @@ export default function App() {
     ? CURRICULUM_DATA.map((v) => ({ ...v, books: v.books.filter((b) => [v.titleVi, b.titleVi, b.titleZh, ...b.keywords].join(' ').toLowerCase().includes(normalizedQ)) })).filter((v) => v.books.length > 0)
     : CURRICULUM_DATA;
   const totalPct = allBooks.length ? Math.round((progress.completedIds.length / allBooks.length) * 100) : 0;
-  const watermarkText = `${currentUser.name} · ${currentUser.email}`;
 
   const renderSidebar = () => (
     <div className="flex flex-col h-full safe-top safe-bottom">
@@ -1023,221 +1124,261 @@ export default function App() {
   );
 
   return (
-    <div className={`app-shell flex overflow-hidden ${theme.bgMain}`}>
-      {protectionToast && (
-        <div className="fixed top-4 right-4 left-4 sm:left-auto z-[60] max-w-sm rounded-xl border px-3.5 py-2.5 shadow-lg text-xs flex items-center gap-2 bg-[#2C2A29] text-[#FAF8F4] border-[#4A4642]">
-          <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-          <span>{protectionToast}</span>
-        </div>
-      )}
-
-      {sidebarOpen && <aside className={`hidden lg:flex w-[285px] shrink-0 border-r flex-col ${theme.bgSidebar}`}>{renderSidebar()}</aside>}
-      {mobileDrawerOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-black/45" onClick={() => setMobileDrawerOpen(false)} />
-          <aside className={`relative z-50 w-[290px] max-w-[85vw] h-[100dvh] border-r flex-col flex ${theme.bgSidebar}`}>{renderSidebar()}</aside>
-        </div>
-      )}
-
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        <header className={`safe-top shrink-0 border-b px-2.5 sm:px-4 min-h-[3.25rem] py-1.5 flex items-center justify-between gap-1.5 sm:gap-2 ${theme.bgSurface}`}>
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-            <button type="button" onClick={() => setMobileDrawerOpen(true)} className="lg:hidden p-2 -ml-1 rounded-lg touch-manipulation" aria-label="Mở mục lục">
-              <PanelLeftOpen className="w-5 h-5" />
-            </button>
-            <button type="button" onClick={() => setSidebarOpen((o) => !o)} className="hidden lg:inline-flex p-1.5 rounded-lg touch-manipulation" aria-label="Ẩn/hiện mục lục">
-              {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
-            </button>
-            <span className="text-xs sm:text-sm font-semibold truncate">
-              {activeVolume.titleVi} · {activeBook?.bookType === 'sgk' ? 'SGK' : 'SBT'}
-            </span>
+    <>
+      {renderPrintOnlyWatermark()}
+      <div className={`screen-only-app app-shell flex overflow-hidden ${theme.bgMain}`}>
+        {protectionToast && (
+          <div className="fixed top-4 right-4 left-4 sm:left-auto z-[70] max-w-sm rounded-xl border px-3.5 py-2.5 shadow-lg text-xs flex items-center gap-2 bg-[#2C2A29] text-[#FAF8F4] border-amber-500/60">
+            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>{protectionToast}</span>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {activeBook?.htmlPath && activeBook?.pdfPath && (
-              <div className={`inline-flex p-0.5 rounded-lg border text-[11px] sm:text-xs ${theme.bgSidebar}`}>
-                <button type="button" onClick={() => setViewFormat('html')} className={`px-2 py-1 rounded touch-manipulation ${viewFormat === 'html' ? theme.bgSurface : theme.textMuted}`}>HTML</button>
-                <button type="button" onClick={() => setViewFormat('pdf')} className={`px-2 py-1 rounded touch-manipulation ${viewFormat === 'pdf' ? theme.bgSurface : theme.textMuted}`}>PDF</button>
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => updateProgress((p) => ({ ...p, completedIds: p.completedIds.includes(activeBook.id) ? p.completedIds.filter((i) => i !== activeBook.id) : [...p.completedIds, activeBook.id] }))}
-              className={`px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1 touch-manipulation ${progress.completedIds.includes(activeBook.id) ? theme.accentSoft : theme.bgSurface}`}
-              title={progress.completedIds.includes(activeBook.id) ? 'Đã học' : 'Đánh dấu đã học'}
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{progress.completedIds.includes(activeBook.id) ? 'Đã học' : 'Đánh dấu'}</span>
-            </button>
-            <button type="button" onClick={() => setDarkMode((d) => !d)} className={`p-2 rounded-lg border touch-manipulation ${theme.bgSurface}`} aria-label="Đổi giao diện sáng/tối">
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-          </div>
-        </header>
-
-        <main
-          ref={readerMainRef}
-          onContextMenu={(e) => {
-            const tag = (e.target as HTMLElement)?.tagName;
-            if (tag === 'INPUT' || tag === 'SELECT' || tag === 'BUTTON') return;
-            e.preventDefault();
-            showBlockedNotice();
-          }}
-          className="flex-1 overflow-y-auto ios-scroll p-2.5 sm:p-6 protected-content"
-        >
-          <div className="max-w-4xl mx-auto space-y-3 sm:space-y-4">
-            {viewFormat === 'html' && activeBook?.htmlPath ? (
-              <>
-                <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex items-center justify-between gap-2 ${theme.bgSurface}`}>
-                  <span className={`text-[11px] truncate ${theme.textMuted}`}>Chụm 2 ngón tay hoặc bấm +/- để thu phóng</span>
-                  <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
-                    <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
-                    <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-3.5 h-3.5" /></button>
-                  </div>
-                </div>
-                <ProtectedHtmlViewer
-                  htmlPath={activeBook.htmlPath}
-                  title={activeBook.titleVi}
-                  iframeRef={htmlIframeRef}
-                  onLoad={handleHtmlIframeLoad}
-                  darkMode={darkMode}
-                  watermarkLabel={watermarkText}
-                  onBlocked={showBlockedNotice}
-                />
-              </>
-            ) : activeBook?.pdfPath ? (
-              <>
-                <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
-                  <span className="hidden sm:flex text-xs font-medium items-center gap-1.5 truncate max-w-xs">
-                    <FileText className="w-4 h-4 text-amber-600 shrink-0" />
-                    {activeBook.titleVi}
-                  </span>
-                  <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 text-xs">
-                    <div className="flex items-center gap-1">
-                      <button type="button" disabled={pdfPage <= 1} onClick={() => { const n = Math.max(1, pdfPage - 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
-                      <form onSubmit={(e) => { e.preventDefault(); const n = Math.max(1, Math.min(pdfNumPages, Number(pageInput) || 1)); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="inline-flex items-center gap-1">
-                        <span className="hidden sm:inline">Trang</span>
-                        <input type="text" inputMode="numeric" value={pageInput} onChange={(e) => setPageInput(e.target.value)} className={`w-12 text-center px-1 py-0.5 rounded border text-xs font-mono ${theme.bgInput}`} />
-                        <span className="whitespace-nowrap">/ {pdfNumPages}</span>
-                      </form>
-                      <button type="button" disabled={pdfPage >= pdfNumPages} onClick={() => { const n = Math.min(pdfNumPages, pdfPage + 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
-                      <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
-                      <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
-                    </div>
-                  </div>
-                </div>
-                <StaticPdfViewer
-                  pdfPath={activeBook.pdfPath}
-                  zoom={pdfZoom}
-                  darkMode={darkMode}
-                  watermarkLabel={watermarkText}
-                  onBlocked={showBlockedNotice}
-                  onNumPages={setPdfNumPages}
-                  onPageChange={(p) => {
-                    setPdfPage(p);
-                    setPageInput(String(p));
-                    updateProgress((prev) => ({
-                      ...prev,
-                      pdfPages: { ...prev.pdfPages, [activeBook.id]: p },
-                    }));
-                  }}
-                  jumpToPage={jumpTarget}
-                  jumpSignal={jumpSignal}
-                />
-              </>
-            ) : null}
-          </div>
-        </main>
-
-        {currentTrack && (
-          <footer className={`shrink-0 safe-bottom border-t shadow-lg z-20 ${theme.bgSurface}`}>
-            <audio
-              ref={audioRef}
-              src={currentTrack.audioPath}
-              playsInline
-              preload="metadata"
-              controlsList="nodownload noplaybackrate"
-              onContextMenu={(e) => { e.preventDefault(); showBlockedNotice(); }}
-              onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration || 0); setAudioError(''); }}
-              onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-              onError={() => setAudioError('Không thể tải tệp âm thanh này.')}
-              onEnded={() => { if (!isLooping) setIsPlaying(false); }}
-            />
-            {playerMinimized ? (
-              <div className="px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <button type="button" onClick={togglePlay} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 touch-manipulation ${theme.accentBg}`}>
-                    {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-                  </button>
-                  <span className="truncate font-medium">
-                    {currentTrack.group ? `${currentTrack.group} · ${currentTrack.title}` : currentTrack.title}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="font-mono text-[11px] opacity-70">{formatTime(currentTime)}</span>
-                  <button type="button" onClick={() => setPlayerMinimized(false)} className="p-1.5 rounded-lg border touch-manipulation" aria-label="Mở rộng trình phát">
-                    <ChevronUp className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="max-w-4xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap sm:flex-nowrap">
-                    <Volume2 className={`w-4 h-4 shrink-0 hidden sm:block ${theme.accentText}`} />
-                    {audioGroups.length > 0 && (
-                      <select
-                        value={selectedAudioGroup}
-                        onChange={(e) => { setSelectedAudioGroup(e.target.value); setTrackIndex(0); setIsPlaying(false); setAudioError(''); }}
-                        className={`rounded border px-2 py-1 text-xs max-w-[125px] sm:max-w-[150px] ${theme.bgInput}`}
-                      >
-                        <option value="ALL">Tất cả ({activeBook.audioTracks.length})</option>
-                        {audioGroups.map((g) => <option key={g} value={g}>{g}</option>)}
-                      </select>
-                    )}
-                    <div className="flex items-center gap-1 min-w-0 flex-1">
-                      <button type="button" disabled={trackIndex <= 0} onClick={() => { setTrackIndex((i) => Math.max(0, i - 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipBack className="w-3.5 h-3.5" /></button>
-                      <select
-                        value={trackIndex}
-                        onChange={(e) => { setTrackIndex(Number(e.target.value)); setIsPlaying(false); setAudioError(''); }}
-                        className={`rounded border px-2 py-1 text-xs min-w-0 flex-1 sm:max-w-[220px] truncate ${theme.bgInput}`}
-                      >
-                        {visibleTracks.map((t, idx) => <option key={t.id} value={idx}>{t.group && selectedAudioGroup === 'ALL' ? `${t.group} · ${t.title}` : t.title}</option>)}
-                      </select>
-                      <button type="button" disabled={trackIndex >= visibleTracks.length - 1} onClick={() => { setTrackIndex((i) => Math.min(visibleTracks.length - 1, i + 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipForward className="w-3.5 h-3.5" /></button>
-                    </div>
-                  </div>
-                  <button type="button" onClick={() => setPlayerMinimized(true)} className="p-1.5 rounded-lg border shrink-0 touch-manipulation" aria-label="Thu gọn trình phát"><ChevronDown className="w-4 h-4" /></button>
-                </div>
-                {audioError && <p className="text-[11px] text-amber-600">{audioError}</p>}
-                <div className="flex items-center gap-2 text-[11px] font-mono">
-                  <span className="w-10 text-right">{formatTime(currentTime)}</span>
-                  <input type="range" min={0} max={duration || 1} step={0.1} value={currentTime} onChange={(e) => { if (audioRef.current) audioRef.current.currentTime = Number(e.target.value); setCurrentTime(Number(e.target.value)); }} className="flex-1 accent-[#2B5B84] h-2 touch-manipulation" />
-                  <span className="w-10">{formatTime(duration)}</span>
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1">
-                    <button type="button" onClick={() => seekBy(-10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">-10s</button>
-                    <button type="button" onClick={() => seekBy(-5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation"><RotateCcw className="w-3 h-3" />5s</button>
-                    <button type="button" onClick={togglePlay} className={`w-9 h-9 rounded-full flex items-center justify-center mx-1 touch-manipulation ${theme.accentBg}`}>{isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}</button>
-                    <button type="button" onClick={() => seekBy(5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation">5s<RotateCw className="w-3 h-3" /></button>
-                    <button type="button" onClick={() => seekBy(10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">+10s</button>
-                  </div>
-                  <div className="flex items-center gap-1 text-[11px]">
-                    {[0.75, 1, 1.25, 1.5].map((r) => (
-                      <button key={r} type="button" onClick={() => setPlaybackRate(r)} className={`px-2 py-1 sm:py-0.5 rounded border touch-manipulation ${playbackRate === r ? theme.accentSoft : ''}`}>{r}x</button>
-                    ))}
-                    <button type="button" onClick={() => setIsLooping((l) => !l)} className={`p-1.5 rounded border touch-manipulation ${isLooping ? theme.accentSoft : ''}`} aria-label="Lặp lại"><Repeat className="w-3.5 h-3.5" /></button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </footer>
         )}
+
+        {privacyShield.active && (
+          <div
+            onClick={() => setPrivacyShield({ active: false, message: '' })}
+            className="fixed inset-0 z-[65] bg-[#1A1918]/95 backdrop-blur-xl flex items-center justify-center p-6 text-center text-[#FAF8F4] overflow-hidden"
+          >
+            {/* Watermark bản quyền chỉ xuất hiện trên lớp màn che khi chụp màn hình / in ấn */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none select-none absolute inset-0 flex flex-wrap items-center justify-around gap-12 p-8 opacity-[0.14]"
+            >
+              {Array.from({ length: 10 }).map((_, idx) => (
+                <span
+                  key={idx}
+                  className="text-xs sm:text-base font-bold tracking-widest whitespace-nowrap text-amber-200"
+                  style={{ transform: 'rotate(-24deg)' }}
+                >
+                  {COPYRIGHT_WATERMARK}
+                </span>
+              ))}
+            </div>
+            <div className="relative z-10 max-w-sm space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center mx-auto">
+                <EyeOff className="w-6 h-6 text-amber-400" />
+              </div>
+              <div className="space-y-1.5">
+                <h2 className="text-base font-semibold">Bảo vệ bản quyền tài liệu</h2>
+                <p className="text-xs text-[#D6D0C4] leading-relaxed">{privacyShield.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrivacyShield({ active: false, message: '' })}
+                className="px-5 py-2.5 rounded-xl bg-[#2B5B84] hover:bg-[#346C9C] text-xs font-medium touch-manipulation"
+              >
+                Chạm để tiếp tục học
+              </button>
+            </div>
+          </div>
+        )}
+
+        {sidebarOpen && <aside className={`hidden lg:flex w-[285px] shrink-0 border-r flex-col ${theme.bgSidebar}`}>{renderSidebar()}</aside>}
+        {mobileDrawerOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div className="fixed inset-0 bg-black/45" onClick={() => setMobileDrawerOpen(false)} />
+            <aside className={`relative z-50 w-[290px] max-w-[85vw] h-[100dvh] border-r flex-col flex ${theme.bgSidebar}`}>{renderSidebar()}</aside>
+          </div>
+        )}
+
+        <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+          <header className={`safe-top shrink-0 border-b px-2.5 sm:px-4 min-h-[3.25rem] py-1.5 flex items-center justify-between gap-1.5 sm:gap-2 ${theme.bgSurface}`}>
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <button type="button" onClick={() => setMobileDrawerOpen(true)} className="lg:hidden p-2 -ml-1 rounded-lg touch-manipulation" aria-label="Mở mục lục">
+                <PanelLeftOpen className="w-5 h-5" />
+              </button>
+              <button type="button" onClick={() => setSidebarOpen((o) => !o)} className="hidden lg:inline-flex p-1.5 rounded-lg touch-manipulation" aria-label="Ẩn/hiện mục lục">
+                {sidebarOpen ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+              </button>
+              <span className="text-xs sm:text-sm font-semibold truncate">
+                {activeVolume.titleVi} · {activeBook?.bookType === 'sgk' ? 'SGK' : 'SBT'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {activeBook?.htmlPath && activeBook?.pdfPath && (
+                <div className={`inline-flex p-0.5 rounded-lg border text-[11px] sm:text-xs ${theme.bgSidebar}`}>
+                  <button type="button" onClick={() => setViewFormat('html')} className={`px-2 py-1 rounded touch-manipulation ${viewFormat === 'html' ? theme.bgSurface : theme.textMuted}`}>HTML</button>
+                  <button type="button" onClick={() => setViewFormat('pdf')} className={`px-2 py-1 rounded touch-manipulation ${viewFormat === 'pdf' ? theme.bgSurface : theme.textMuted}`}>PDF</button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => updateProgress((p) => ({ ...p, completedIds: p.completedIds.includes(activeBook.id) ? p.completedIds.filter((i) => i !== activeBook.id) : [...p.completedIds, activeBook.id] }))}
+                className={`px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1 touch-manipulation ${progress.completedIds.includes(activeBook.id) ? theme.accentSoft : theme.bgSurface}`}
+                title={progress.completedIds.includes(activeBook.id) ? 'Đã học' : 'Đánh dấu đã học'}
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{progress.completedIds.includes(activeBook.id) ? 'Đã học' : 'Đánh dấu'}</span>
+              </button>
+              <button type="button" onClick={() => setDarkMode((d) => !d)} className={`p-2 rounded-lg border touch-manipulation ${theme.bgSurface}`} aria-label="Đổi giao diện sáng/tối">
+                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </div>
+          </header>
+
+          <main
+            ref={readerMainRef}
+            onContextMenu={(e) => {
+              const tag = (e.target as HTMLElement)?.tagName;
+              if (tag === 'INPUT' || tag === 'SELECT' || tag === 'BUTTON') return;
+              e.preventDefault();
+              showBlockedNotice('general');
+            }}
+            className={`flex-1 overflow-y-auto ios-scroll p-2.5 sm:p-6 protected-content transition ${privacyShield.active ? 'blur-xl select-none' : ''}`}
+          >
+            <div className="max-w-4xl mx-auto space-y-3 sm:space-y-4">
+              {viewFormat === 'html' && activeBook?.htmlPath ? (
+                <>
+                  <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex items-center justify-between gap-2 ${theme.bgSurface}`}>
+                    <span className={`text-[11px] truncate ${theme.textMuted}`}>Chụm 2 ngón tay hoặc bấm +/- để thu phóng</span>
+                    <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
+                      <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
+                      <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-3.5 h-3.5" /></button>
+                    </div>
+                  </div>
+                  <ProtectedHtmlViewer
+                    htmlPath={activeBook.htmlPath}
+                    title={activeBook.titleVi}
+                    iframeRef={htmlIframeRef}
+                    onLoad={handleHtmlIframeLoad}
+                    darkMode={darkMode}
+                    onBlocked={showBlockedNotice}
+                  />
+                </>
+              ) : activeBook?.pdfPath ? (
+                <>
+                  <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
+                    <span className="hidden sm:flex text-xs font-medium items-center gap-1.5 truncate max-w-xs">
+                      <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                      {activeBook.titleVi}
+                    </span>
+                    <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 text-xs">
+                      <div className="flex items-center gap-1">
+                        <button type="button" disabled={pdfPage <= 1} onClick={() => { const n = Math.max(1, pdfPage - 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                        <form onSubmit={(e) => { e.preventDefault(); const n = Math.max(1, Math.min(pdfNumPages, Number(pageInput) || 1)); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="inline-flex items-center gap-1">
+                          <span className="hidden sm:inline">Trang</span>
+                          <input type="text" inputMode="numeric" value={pageInput} onChange={(e) => setPageInput(e.target.value)} className={`w-12 text-center px-1 py-0.5 rounded border text-xs font-mono ${theme.bgInput}`} />
+                          <span className="whitespace-nowrap">/ {pdfNumPages}</span>
+                        </form>
+                        <button type="button" disabled={pdfPage >= pdfNumPages} onClick={() => { const n = Math.min(pdfNumPages, pdfPage + 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                        <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
+                        <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                      </div>
+                    </div>
+                  </div>
+                  <StaticPdfViewer
+                    pdfPath={activeBook.pdfPath}
+                    zoom={pdfZoom}
+                    darkMode={darkMode}
+                    onBlocked={showBlockedNotice}
+                    onNumPages={setPdfNumPages}
+                    onPageChange={(p) => {
+                      setPdfPage(p);
+                      setPageInput(String(p));
+                      updateProgress((prev) => ({
+                        ...prev,
+                        pdfPages: { ...prev.pdfPages, [activeBook.id]: p },
+                      }));
+                    }}
+                    jumpToPage={jumpTarget}
+                    jumpSignal={jumpSignal}
+                  />
+                </>
+              ) : null}
+            </div>
+          </main>
+
+          {currentTrack && (
+            <footer className={`shrink-0 safe-bottom border-t shadow-lg z-20 ${theme.bgSurface}`}>
+              <audio
+                ref={audioRef}
+                src={currentTrack.audioPath}
+                playsInline
+                preload="metadata"
+                controlsList="nodownload noplaybackrate"
+                onContextMenu={(e) => { e.preventDefault(); showBlockedNotice('general'); }}
+                onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration || 0); setAudioError(''); }}
+                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                onError={() => setAudioError('Không thể tải tệp âm thanh này.')}
+                onEnded={() => { if (!isLooping) setIsPlaying(false); }}
+              />
+              {playerMinimized ? (
+                <div className="px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button type="button" onClick={togglePlay} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 touch-manipulation ${theme.accentBg}`}>
+                      {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+                    </button>
+                    <span className="truncate font-medium">
+                      {currentTrack.group ? `${currentTrack.group} · ${currentTrack.title}` : currentTrack.title}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="font-mono text-[11px] opacity-70">{formatTime(currentTime)}</span>
+                    <button type="button" onClick={() => setPlayerMinimized(false)} className="p-1.5 rounded-lg border touch-manipulation" aria-label="Mở rộng trình phát">
+                      <ChevronUp className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="max-w-4xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap sm:flex-nowrap">
+                      <Volume2 className={`w-4 h-4 shrink-0 hidden sm:block ${theme.accentText}`} />
+                      {audioGroups.length > 0 && (
+                        <select
+                          value={selectedAudioGroup}
+                          onChange={(e) => { setSelectedAudioGroup(e.target.value); setTrackIndex(0); setIsPlaying(false); setAudioError(''); }}
+                          className={`rounded border px-2 py-1 text-xs max-w-[125px] sm:max-w-[150px] ${theme.bgInput}`}
+                        >
+                          <option value="ALL">Tất cả ({activeBook.audioTracks.length})</option>
+                          {audioGroups.map((g) => <option key={g} value={g}>{g}</option>)}
+                        </select>
+                      )}
+                      <div className="flex items-center gap-1 min-w-0 flex-1">
+                        <button type="button" disabled={trackIndex <= 0} onClick={() => { setTrackIndex((i) => Math.max(0, i - 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipBack className="w-3.5 h-3.5" /></button>
+                        <select
+                          value={trackIndex}
+                          onChange={(e) => { setTrackIndex(Number(e.target.value)); setIsPlaying(false); setAudioError(''); }}
+                          className={`rounded border px-2 py-1 text-xs min-w-0 flex-1 sm:max-w-[220px] truncate ${theme.bgInput}`}
+                        >
+                          {visibleTracks.map((t, idx) => <option key={t.id} value={idx}>{t.group && selectedAudioGroup === 'ALL' ? `${t.group} · ${t.title}` : t.title}</option>)}
+                        </select>
+                        <button type="button" disabled={trackIndex >= visibleTracks.length - 1} onClick={() => { setTrackIndex((i) => Math.min(visibleTracks.length - 1, i + 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipForward className="w-3.5 h-3.5" /></button>
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => setPlayerMinimized(true)} className="p-1.5 rounded-lg border shrink-0 touch-manipulation" aria-label="Thu gọn trình phát"><ChevronDown className="w-4 h-4" /></button>
+                  </div>
+                  {audioError && <p className="text-[11px] text-amber-600">{audioError}</p>}
+                  <div className="flex items-center gap-2 text-[11px] font-mono">
+                    <span className="w-10 text-right">{formatTime(currentTime)}</span>
+                    <input type="range" min={0} max={duration || 1} step={0.1} value={currentTime} onChange={(e) => { if (audioRef.current) audioRef.current.currentTime = Number(e.target.value); setCurrentTime(Number(e.target.value)); }} className="flex-1 accent-[#2B5B84] h-2 touch-manipulation" />
+                    <span className="w-10">{formatTime(duration)}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      <button type="button" onClick={() => seekBy(-10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">-10s</button>
+                      <button type="button" onClick={() => seekBy(-5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation"><RotateCcw className="w-3 h-3" />5s</button>
+                      <button type="button" onClick={togglePlay} className={`w-9 h-9 rounded-full flex items-center justify-center mx-1 touch-manipulation ${theme.accentBg}`}>{isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}</button>
+                      <button type="button" onClick={() => seekBy(5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation">5s<RotateCw className="w-3 h-3" /></button>
+                      <button type="button" onClick={() => seekBy(10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">+10s</button>
+                    </div>
+                    <div className="flex items-center gap-1 text-[11px]">
+                      {[0.75, 1, 1.25, 1.5].map((r) => (
+                        <button key={r} type="button" onClick={() => setPlaybackRate(r)} className={`px-2 py-1 sm:py-0.5 rounded border touch-manipulation ${playbackRate === r ? theme.accentSoft : ''}`}>{r}x</button>
+                      ))}
+                      <button type="button" onClick={() => setIsLooping((l) => !l)} className={`p-1.5 rounded border touch-manipulation ${isLooping ? theme.accentSoft : ''}`} aria-label="Lặp lại"><Repeat className="w-3.5 h-3.5" /></button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </footer>
+          )}
+        </div>
       </div>
-    </div>
+    </>
   );
 }
