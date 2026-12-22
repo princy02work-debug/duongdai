@@ -6,8 +6,16 @@ import {
   Repeat, ChevronUp, ZoomIn, ZoomOut, ChevronLeft, X, BookMarked,
   Check, Volume2, SkipBack, SkipForward, ShieldAlert, EyeOff,
   StickyNote, Trash2, Plus, MapPin, Edit3,
+  Languages, BookmarkPlus, ExternalLink, Loader2,
 } from 'lucide-react';
 import { loadCurriculum, BookItem } from './data/loadCurriculum';
+import {
+  hasChineseChar,
+  extractWordAndSentence,
+  lookupOfflineDict,
+  translateFreeOnline,
+  DictEntry,
+} from './data/zhViDict';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 
 const CURRICULUM_DATA = loadCurriculum();
@@ -55,6 +63,26 @@ interface NoteDraft {
   yPct?: number;
   color: NoteColor;
   content: string;
+}
+
+interface LookupRequest {
+  word: string;
+  sentence: string;
+  format: 'pdf' | 'html';
+  page?: number;
+  xPct?: number;
+  yPct?: number;
+}
+
+interface PdfTextHit {
+  id: string;
+  str: string;
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+  lineContext: string;
+  lineOffset: number;
 }
 
 const NOTE_COLOR_MAP: Record<NoteColor, { hex: string; label: string; dot: string; pin: string; badge: string }> = {
@@ -107,206 +135,96 @@ function formatShortDate(iso: string): string {
   }
 }
 
-function injectHtmlProtection(rawHtml: string, sourceUrl: string): string {
-  const baseHref = sourceUrl.replace(/[^/]*$/, '');
-  const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(rawHtml);
-  const viewportMeta = hasViewport
-    ? ''
-    : '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />';
+interface ParsedShadowHtml {
+  scopedCss: string;
+  fontFaceCss: string;
+  externalStylesheets: string[];
+  bodyHtml: string;
+}
 
-  const protectionHead = `
-${viewportMeta}
-<base href="${baseHref.replace(/"/g, '&quot;')}" />
-<style id="duongdai-protect-css">
-  html, body {
-    position: relative;
-    -webkit-text-size-adjust: 100%;
-    -webkit-overflow-scrolling: touch;
-    max-width: 100%;
-    overflow-x: auto;
-    -webkit-user-select: none !important;
-    -moz-user-select: none !important;
-    -ms-user-select: none !important;
-    user-select: none !important;
-    -webkit-touch-callout: none !important;
+function resolveRelativeUrl(rawUrl: string, baseUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('mailto:') ||
+    trimmed.startsWith('javascript:')
+  ) {
+    return rawUrl;
   }
-  body.dd-note-mode {
-    cursor: crosshair !important;
+  try {
+    return new URL(trimmed, baseUrl).href;
+  } catch {
+    return rawUrl;
   }
-  img, svg, canvas, table {
-    max-width: 100%;
-  }
-  img, svg, canvas {
-    -webkit-user-drag: none !important;
-    pointer-events: none;
-  }
-  #dd-note-layer {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 9999;
-  }
-  .dd-note-pin {
-    position: absolute;
-    transform: translate(-50%, -50%);
-    width: 26px;
-    height: 26px;
-    border-radius: 9999px;
-    border: 2px solid #ffffff;
-    color: #ffffff;
-    font-family: system-ui, sans-serif;
-    font-size: 11px;
-    font-weight: 700;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
-    cursor: pointer;
-    pointer-events: auto;
-    transition: transform 0.15s ease;
-  }
-  .dd-note-pin:hover {
-    transform: translate(-50%, -50%) scale(1.15);
-  }
-  @media print {
-    body > * {
-      display: none !important;
-      visibility: hidden !important;
-    }
-    body::before {
-      content: "${COPYRIGHT_WATERMARK}";
-      display: flex;
-      position: fixed;
-      inset: 0;
-      align-items: center;
-      justify-content: center;
-      font-family: system-ui, sans-serif;
-      font-size: 24px;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      color: #6b7280;
-      transform: rotate(-24deg);
-      text-align: center;
-    }
-  }
-</style>
-<script id="duongdai-protect-js">
-  (function () {
-    var colorHex = { amber: '#D97706', sky: '#0284C7', emerald: '#059669', rose: '#E11D48' };
-    window.__ddNoteMode = false;
+}
 
-    function notifyBlocked(reason) {
-      try { window.parent.postMessage({ type: 'DUONGDAI_BLOCKED_ACTION', reason: reason || 'general' }, '*'); } catch (e) {}
-    }
+function rewriteCssUrls(css: string, baseUrl: string): string {
+  return css.replace(/url\((['"]?)([^'")]+)\1\)/gi, (_m, quote, urlVal) => {
+    const resolved = resolveRelativeUrl(urlVal, baseUrl);
+    return `url(${quote || '"'}${resolved}${quote || '"'})`;
+  });
+}
 
-    function ensureLayer() {
-      var layer = document.getElementById('dd-note-layer');
-      if (!layer && document.body) {
-        layer = document.createElement('div');
-        layer.id = 'dd-note-layer';
-        document.body.appendChild(layer);
-      }
-      return layer;
-    }
+function parseStaticHtmlForShadow(rawHtml: string, sourceUrl: string): ParsedShadowHtml {
+  const baseUrl = new URL(sourceUrl, window.location.href).href;
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(rawHtml, 'text/html');
 
-    function renderPins(notes) {
-      var layer = ensureLayer();
-      if (!layer) return;
-      layer.innerHTML = '';
-      if (!Array.isArray(notes)) return;
-      notes.forEach(function (n, idx) {
-        if (typeof n.xPct !== 'number' || typeof n.yPct !== 'number') return;
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'dd-note-pin';
-        btn.style.left = n.xPct + '%';
-        btn.style.top = n.yPct + '%';
-        btn.style.background = colorHex[n.color] || '#D97706';
-        btn.textContent = String(idx + 1);
-        btn.title = (n.content || '').slice(0, 80);
-        btn.addEventListener('click', function (ev) {
-          ev.preventDefault();
-          ev.stopPropagation();
-          try { window.parent.postMessage({ type: 'DUONGDAI_HTML_OPEN_NOTE', noteId: n.id }, '*'); } catch (e) {}
-        });
-        layer.appendChild(btn);
-      });
-    }
+  // Remove all scripts for safe static rendering
+  doc.querySelectorAll('script, noscript').forEach((el) => el.remove());
 
-    window.addEventListener('message', function (ev) {
-      var d = ev.data || {};
-      if (d.type === 'DUONGDAI_SYNC_NOTES') {
-        window.__ddNoteMode = Boolean(d.noteMode);
-        if (document.body) {
-          document.body.classList.toggle('dd-note-mode', window.__ddNoteMode);
-        }
-        renderPins(d.notes || []);
-      } else if (d.type === 'DUONGDAI_SCROLL_TO_PCT' && typeof d.yPct === 'number') {
-        var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
-        var targetY = Math.max(0, (d.yPct / 100) * docH - window.innerHeight * 0.35);
-        window.scrollTo({ top: targetY, behavior: 'smooth' });
-      }
+  // Collect external stylesheets
+  const externalStylesheets: string[] = [];
+  doc.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
+    const href = link.getAttribute('href');
+    if (href) externalStylesheets.push(resolveRelativeUrl(href, baseUrl));
+  });
+
+  // Collect inline styles & extract @font-face for Safari compatibility
+  const fontFaceBlocks: string[] = [];
+  const cssParts: string[] = [];
+  doc.querySelectorAll('style').forEach((styleEl) => {
+    let cssText = rewriteCssUrls(styleEl.textContent || '', baseUrl);
+    cssText = cssText.replace(/@font-face\s*\{[\s\S]*?\}/gi, (match) => {
+      fontFaceBlocks.push(match);
+      return '';
     });
+    // Scope html/body selectors to Shadow DOM container
+    cssText = cssText
+      .replace(/(^|[},\s])html(?=[\s,{:.[#])/gi, '$1:host')
+      .replace(/(^|[},\s])body(?=[\s,{:.[#])/gi, '$1.dd-book-root');
+    cssParts.push(cssText);
+    styleEl.remove();
+  });
 
-    document.addEventListener('click', function (e) {
-      if (!window.__ddNoteMode) return;
-      var t = e.target;
-      if (t && t.classList && t.classList.contains('dd-note-pin')) return;
-      e.preventDefault();
-      e.stopPropagation();
-      var docW = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 1, 1);
-      var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 1, 1);
-      var xPct = Math.max(3, Math.min(97, (e.pageX / docW) * 100));
-      var yPct = Math.max(1, Math.min(99, (e.pageY / docH) * 100));
-      try {
-        window.parent.postMessage({ type: 'DUONGDAI_HTML_ADD_NOTE', xPct: Number(xPct.toFixed(2)), yPct: Number(yPct.toFixed(2)) }, '*');
-      } catch (err) {}
-    }, true);
+  // Rewrite relative asset URLs & strip inline event handlers
+  doc.body.querySelectorAll('*').forEach((el) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === 'src' || name === 'href' || name === 'poster') {
+        el.setAttribute(attr.name, resolveRelativeUrl(attr.value, baseUrl));
+      } else if (name === 'style' && attr.value.includes('url(')) {
+        el.setAttribute(attr.name, rewriteCssUrls(attr.value, baseUrl));
+      }
+    }
+  });
 
-    window.print = function () { notifyBlocked('print'); };
-    document.addEventListener('contextmenu', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
-    document.addEventListener('copy', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
-    document.addEventListener('cut', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
-    document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
-    window.addEventListener('beforeprint', function (e) { e.preventDefault(); notifyBlocked('print'); }, true);
-    document.addEventListener('keyup', function (e) {
-      if ((e.key || '') === 'PrintScreen') {
-        e.preventDefault();
-        notifyBlocked('screenshot');
-      }
-    }, true);
-    document.addEventListener('keydown', function (e) {
-      var k = (e.key || '').toLowerCase();
-      var ctrl = e.ctrlKey || e.metaKey;
-      var isShot =
-        e.key === 'PrintScreen' ||
-        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's'));
-      if (isShot) {
-        e.preventDefault();
-        e.stopPropagation();
-        notifyBlocked('screenshot');
-        return;
-      }
-      if (
-        (ctrl && (k === 'p' || k === 's' || k === 'u' || k === 'c')) ||
-        k === 'f12' ||
-        (ctrl && e.shiftKey && (k === 'i' || k === 'j' || k === 'c'))
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        notifyBlocked(k === 'p' ? 'print' : 'general');
-      }
-    }, true);
-  })();
-</script>`;
-
-  if (/<head[^>]*>/i.test(rawHtml)) {
-    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${protectionHead}`);
-  }
-  if (/<html[^>]*>/i.test(rawHtml)) {
-    return rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${protectionHead}</head>`);
-  }
-  return `<!doctype html><html><head>${protectionHead}</head><body>${rawHtml}</body></html>`;
+  return {
+    scopedCss: cssParts.join('\n'),
+    fontFaceCss: fontFaceBlocks.join('\n'),
+    externalStylesheets,
+    bodyHtml: doc.body ? doc.body.innerHTML : rawHtml,
+  };
 }
 
 let pdfJsLoadPromise: Promise<any> | null = null;
@@ -345,6 +263,7 @@ function LazyPdfPage({
   noteMode,
   onAddNoteAt,
   onOpenNote,
+  onLookupWord,
   onVisible,
   onBlocked,
 }: {
@@ -359,12 +278,14 @@ function LazyPdfPage({
   noteMode: boolean;
   onAddNoteAt: (page: number, xPct: number, yPct: number) => void;
   onOpenNote: (note: UserNote) => void;
+  onLookupWord: (req: LookupRequest) => void;
   onVisible: (p: number) => void;
   onBlocked: (reason?: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
+  const [textHits, setTextHits] = useState<PdfTextHit[]>([]);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -419,7 +340,43 @@ function LazyPdfPage({
           canvas.style.width = `${Math.floor(viewport.width / dpr)}px`;
           canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
           renderTask = pdfPageObj.render({ canvasContext: ctx, viewport });
-          return renderTask.promise;
+          return renderTask.promise.then(() => pdfPageObj.getTextContent()).then((tc: any) => {
+            if (cancelled || !tc?.items) return;
+            const cssVp = pdfPageObj.getViewport({ scale: renderScale });
+            const rawItems: Array<{ str: string; vx: number; vy: number; wPx: number; hPx: number }> = [];
+            for (const item of tc.items) {
+              const str = String(item?.str || '');
+              if (!str.trim() || !hasChineseChar(str)) continue;
+              const tr = item.transform || [1, 0, 0, 1, 0, 0];
+              const fontH = Math.hypot(tr[2], tr[3]) || Math.abs(tr[0]) || 12;
+              const [vx, vy] = cssVp.convertToViewportPoint(tr[4], tr[5]);
+              const hPx = Math.max(10, fontH * renderScale);
+              const wPx = Math.max(hPx, (item.width || str.length * fontH) * renderScale);
+              rawItems.push({ str, vx, vy, wPx, hPx });
+            }
+            const hits: PdfTextHit[] = rawItems.map((it, idx) => {
+              const sameLine = rawItems
+                .filter((o) => Math.abs(o.vy - it.vy) <= it.hPx * 0.75)
+                .sort((a, b) => a.vx - b.vx);
+              let lineContext = '';
+              let lineOffset = 0;
+              for (const seg of sameLine) {
+                if (seg === it) lineOffset = lineContext.length;
+                lineContext += seg.str;
+              }
+              return {
+                id: `${pageNumber}-${idx}`,
+                str: it.str,
+                leftPct: Math.max(0, Math.min(98, (it.vx / cssVp.width) * 100)),
+                topPct: Math.max(0, Math.min(98, ((it.vy - it.hPx * 0.88) / cssVp.height) * 100)),
+                widthPct: Math.max(1, Math.min(100, (it.wPx / cssVp.width) * 100)),
+                heightPct: Math.max(1, Math.min(18, ((it.hPx * 1.15) / cssVp.height) * 100)),
+                lineContext: lineContext || it.str,
+                lineOffset,
+              };
+            });
+            setTextHits(hits);
+          });
         })
         .catch(() => {});
     }, 90);
@@ -453,12 +410,52 @@ function LazyPdfPage({
       onDragStart={(e) => e.preventDefault()}
     >
       {shouldRender ? (
-        <canvas
-          ref={canvasRef}
-          onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
-          onDragStart={(e) => e.preventDefault()}
-          className="shadow-md rounded bg-white max-w-none block select-none"
-        />
+        <div className="relative inline-block">
+          <canvas
+            ref={canvasRef}
+            onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
+            onDragStart={(e) => e.preventDefault()}
+            className="shadow-md rounded bg-white max-w-none block select-none"
+          />
+          {!noteMode && textHits.length > 0 && (
+            <div className="absolute inset-0 pointer-events-none select-none overflow-hidden">
+              {textHits.map((hit) => (
+                <span
+                  key={hit.id}
+                  role="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const spanRect = e.currentTarget.getBoundingClientRect();
+                    const ratio = spanRect.width > 0 ? Math.max(0, Math.min(0.99, (e.clientX - spanRect.left) / spanRect.width)) : 0;
+                    const charInSpan = Math.floor(ratio * hit.str.length);
+                    const extracted = extractWordAndSentence(hit.lineContext, hit.lineOffset + charInSpan);
+                    if (extracted) {
+                      const pageRect = containerRef.current?.getBoundingClientRect();
+                      const xPct = pageRect?.width ? Number((((e.clientX - pageRect.left) / pageRect.width) * 100).toFixed(2)) : 50;
+                      const yPct = pageRect?.height ? Number((((e.clientY - pageRect.top) / pageRect.height) * 100).toFixed(2)) : 50;
+                      onLookupWord({
+                        word: extracted.word,
+                        sentence: extracted.sentence,
+                        format: 'pdf',
+                        page: pageNumber,
+                        xPct,
+                        yPct,
+                      });
+                    }
+                  }}
+                  style={{
+                    left: `${hit.leftPct}%`,
+                    top: `${hit.topPct}%`,
+                    width: `${hit.widthPct}%`,
+                    height: `${hit.heightPct}%`,
+                  }}
+                  title="Chạm để tra nghĩa từ"
+                  className="absolute pointer-events-auto cursor-pointer hover:bg-amber-400/25 active:bg-amber-400/40 rounded-[2px] transition-colors"
+                />
+              ))}
+            </div>
+          )}
+        </div>
       ) : (
         <div
           style={{ width: `${estWidth}px`, height: `${estHeight}px` }}
@@ -506,6 +503,7 @@ function StaticPdfViewer({
   noteMode,
   onAddNoteAt,
   onOpenNote,
+  onLookupWord,
   onBlocked,
 }: {
   pdfPath: string;
@@ -519,6 +517,7 @@ function StaticPdfViewer({
   noteMode: boolean;
   onAddNoteAt: (page: number, xPct: number, yPct: number) => void;
   onOpenNote: (note: UserNote) => void;
+  onLookupWord: (req: LookupRequest) => void;
   onBlocked: (reason?: string) => void;
 }) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
@@ -628,6 +627,7 @@ function StaticPdfViewer({
             noteMode={noteMode}
             onAddNoteAt={onAddNoteAt}
             onOpenNote={onOpenNote}
+            onLookupWord={onLookupWord}
             onVisible={onPageChange}
             onBlocked={onBlocked}
           />
@@ -637,38 +637,47 @@ function StaticPdfViewer({
   );
 }
 
-function ProtectedHtmlViewer({
+const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   htmlPath,
-  title,
-  iframeRef,
-  onLoad,
+  zoom,
   darkMode,
   htmlNotes,
   noteMode,
+  scrollContainerRef,
   scrollTargetPct,
   scrollSignal,
+  onAddNote,
+  onOpenNote,
+  onLookupWord,
   onBlocked,
 }: {
   htmlPath: string;
-  title: string;
-  iframeRef: React.RefObject<HTMLIFrameElement>;
-  onLoad: () => void;
+  zoom: number;
   darkMode: boolean;
   htmlNotes: UserNote[];
   noteMode: boolean;
+  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   scrollTargetPct: number | null;
   scrollSignal: number;
+  onAddNote: (xPct: number, yPct: number) => void;
+  onOpenNote: (note: UserNote) => void;
+  onLookupWord: (req: LookupRequest) => void;
   onBlocked: (reason?: string) => void;
 }) {
-  const [srcDoc, setSrcDoc] = useState<string>('');
+  const [parsed, setParsed] = useState<ParsedShadowHtml | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const outerBoxRef = useRef<HTMLDivElement | null>(null);
+  const shadowHostRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setErrorMsg('');
-    setSrcDoc('');
+    setParsed(null);
+    setNaturalSize({ width: 0, height: 0 });
 
     fetch(htmlPath)
       .then((res) => {
@@ -677,7 +686,7 @@ function ProtectedHtmlViewer({
       })
       .then((html) => {
         if (cancelled) return;
-        setSrcDoc(injectHtmlProtection(html, htmlPath));
+        setParsed(parseStaticHtmlForShadow(html, htmlPath));
         setLoading(false);
       })
       .catch((err: Error) => {
@@ -689,41 +698,202 @@ function ProtectedHtmlViewer({
     return () => { cancelled = true; };
   }, [htmlPath]);
 
-  const syncPinsToIframe = useCallback(() => {
-    try {
-      iframeRef.current?.contentWindow?.postMessage(
-        {
-          type: 'DUONGDAI_SYNC_NOTES',
-          noteMode,
-          notes: htmlNotes.map((n) => ({
-            id: n.id,
-            xPct: n.xPct,
-            yPct: n.yPct,
-            color: n.color,
-            content: n.content,
-          })),
-        },
-        '*'
-      );
-    } catch {}
-  }, [iframeRef, htmlNotes, noteMode]);
-
+  // Inject @font-face into document.head so Safari loads custom fonts inside Shadow DOM
   useEffect(() => {
-    if (!loading) syncPinsToIframe();
-  }, [loading, syncPinsToIframe]);
+    if (!parsed?.fontFaceCss) return;
+    const styleEl = document.createElement('style');
+    styleEl.setAttribute('data-dd-shadow-fonts', 'true');
+    styleEl.textContent = parsed.fontFaceCss;
+    document.head.appendChild(styleEl);
+    return () => {
+      styleEl.remove();
+    };
+  }, [parsed?.fontFaceCss]);
 
+  // Mount static HTML inside Shadow DOM for full CSS isolation + content-visibility performance
   useEffect(() => {
-    if (scrollSignal === 0 || scrollTargetPct === null || loading) return;
-    const t = window.setTimeout(() => {
-      try {
-        iframeRef.current?.contentWindow?.postMessage(
-          { type: 'DUONGDAI_SCROLL_TO_PCT', yPct: scrollTargetPct },
-          '*'
+    const host = shadowHostRef.current;
+    if (!host || !parsed) return;
+
+    const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '';
+
+    parsed.externalStylesheets.forEach((href) => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = href;
+      shadow.appendChild(link);
+    });
+
+    const baseStyle = document.createElement('style');
+    baseStyle.textContent = `
+      :host {
+        display: block;
+        width: 100%;
+        background: #ffffff;
+        color: #1f2937;
+        -webkit-text-size-adjust: 100%;
+        -webkit-user-select: none !important;
+        -moz-user-select: none !important;
+        user-select: none !important;
+        -webkit-touch-callout: none !important;
+      }
+      .dd-book-root {
+        position: relative;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 12px;
+        overflow-wrap: break-word;
+      }
+      .dd-book-root > section,
+      .dd-book-root > article,
+      .dd-book-root > div,
+      .dd-book-root > .page,
+      .dd-book-root > .sheet {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 900px;
+      }
+      img, svg, canvas, table {
+        max-width: 100%;
+        height: auto;
+      }
+      img, svg, canvas {
+        -webkit-user-drag: none !important;
+        pointer-events: none;
+      }
+    `;
+    shadow.appendChild(baseStyle);
+
+    if (parsed.scopedCss) {
+      const bookStyle = document.createElement('style');
+      bookStyle.textContent = parsed.scopedCss;
+      shadow.appendChild(bookStyle);
+    }
+
+    const wrapper = document.createElement('div');
+    wrapper.className = 'dd-book-root';
+    wrapper.innerHTML = parsed.bodyHtml;
+    shadow.appendChild(wrapper);
+
+    let rafId = 0;
+    const measure = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        const w = Math.max(wrapper.scrollWidth, host.clientWidth, 320);
+        const h = Math.max(wrapper.scrollHeight, wrapper.offsetHeight, 400);
+        setNaturalSize((prev) =>
+          Math.abs(prev.width - w) > 1 || Math.abs(prev.height - h) > 2 ? { width: w, height: h } : prev
         );
-      } catch {}
+      });
+    };
+
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(wrapper);
+
+    const imgs = Array.from(wrapper.querySelectorAll('img'));
+    imgs.forEach((img) => {
+      if (!img.complete) img.addEventListener('load', measure, { once: true });
+    });
+
+    const onCopy = (e: Event) => { e.preventDefault(); onBlocked('general'); };
+    const onDrag = (e: Event) => { e.preventDefault(); };
+    shadow.addEventListener('copy', onCopy, true);
+    shadow.addEventListener('cut', onCopy, true);
+    shadow.addEventListener('dragstart', onDrag, true);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      ro.disconnect();
+      shadow.removeEventListener('copy', onCopy, true);
+      shadow.removeEventListener('cut', onCopy, true);
+      shadow.removeEventListener('dragstart', onDrag, true);
+    };
+  }, [parsed, onBlocked]);
+
+  const scale = zoom / 100;
+
+  // Scroll smoothly to target note percentage inside main reader container
+  useEffect(() => {
+    if (scrollSignal === 0 || scrollTargetPct === null || loading || !naturalSize.height) return;
+    const container = scrollContainerRef.current;
+    const stage = stageRef.current;
+    if (!container || !stage) return;
+
+    const t = window.setTimeout(() => {
+      const containerRect = container.getBoundingClientRect();
+      const stageRect = stage.getBoundingClientRect();
+      const stageTopInScroll = stageRect.top - containerRect.top + container.scrollTop;
+      const targetY = Math.max(
+        0,
+        stageTopInScroll + (scrollTargetPct / 100) * (naturalSize.height * scale) - container.clientHeight * 0.35
+      );
+      container.scrollTo({ top: targetY, behavior: 'smooth' });
     }, 180);
+
     return () => window.clearTimeout(t);
-  }, [scrollTargetPct, scrollSignal, loading, iframeRef]);
+  }, [scrollTargetPct, scrollSignal, loading, naturalSize.height, scale, scrollContainerRef]);
+
+  const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const xPct = Number(Math.max(3, Math.min(97, ((e.clientX - rect.left) / rect.width) * 100)).toFixed(2));
+    const yPct = Number(Math.max(1, Math.min(99, ((e.clientY - rect.top) / rect.height) * 100)).toFixed(2));
+
+    if (noteMode) {
+      onAddNote(xPct, yPct);
+      return;
+    }
+
+    // Normal reading mode: tap Chinese text inside Shadow DOM to look up word & sentence
+    const shadow = shadowHostRef.current?.shadowRoot as any;
+    let textNode: Node | null = null;
+    let offset = 0;
+
+    try {
+      if (shadow && typeof shadow.caretPositionFromPoint === 'function') {
+        const pos = shadow.caretPositionFromPoint(e.clientX, e.clientY);
+        if (pos) {
+          textNode = pos.offsetNode;
+          offset = pos.offset || 0;
+        }
+      } else if (typeof (document as any).caretPositionFromPoint === 'function') {
+        const pos = (document as any).caretPositionFromPoint(e.clientX, e.clientY);
+        if (pos) {
+          textNode = pos.offsetNode;
+          offset = pos.offset || 0;
+        }
+      } else if (typeof (document as any).caretRangeFromPoint === 'function') {
+        const range = (document as any).caretRangeFromPoint(e.clientX, e.clientY);
+        if (range) {
+          textNode = range.startContainer;
+          offset = range.startOffset || 0;
+        }
+      }
+    } catch {}
+
+    // Fallback: inspect composedPath element text if caret API returned host
+    if (textNode && textNode.nodeType === Node.TEXT_NODE && textNode.textContent) {
+      const parentText = textNode.parentElement?.textContent || textNode.textContent;
+      const nodeText = textNode.textContent;
+      const idxInParent = parentText.indexOf(nodeText);
+      const totalOffset = idxInParent >= 0 ? idxInParent + offset : offset;
+      const extracted = extractWordAndSentence(parentText, totalOffset);
+      if (extracted) {
+        onLookupWord({ word: extracted.word, sentence: extracted.sentence, format: 'html', xPct, yPct });
+        return;
+      }
+    }
+
+    const path = (e.nativeEvent as any).composedPath?.() as HTMLElement[] | undefined;
+    const hitEl = path?.find((el) => el && el.nodeType === Node.ELEMENT_NODE && hasChineseChar(el.textContent || ''));
+    if (hitEl?.textContent) {
+      const extracted = extractWordAndSentence(hitEl.textContent, 0);
+      if (extracted) {
+        onLookupWord({ word: extracted.word, sentence: extracted.sentence, format: 'html', xPct, yPct });
+      }
+    }
+  };
 
   if (errorMsg) {
     return (
@@ -733,9 +903,13 @@ function ProtectedHtmlViewer({
     );
   }
 
+  const scaledWidth = naturalSize.width > 0 ? Math.round(naturalSize.width * scale) : undefined;
+  const scaledHeight = naturalSize.height > 0 ? Math.round(naturalSize.height * scale) : undefined;
+
   return (
     <div
-      className="relative protected-content rounded-xl border overflow-hidden bg-white"
+      ref={outerBoxRef}
+      className="relative protected-content rounded-xl border bg-white overflow-x-auto ios-scroll"
       onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
     >
       {loading ? (
@@ -743,23 +917,50 @@ function ProtectedHtmlViewer({
           Đang tải tài liệu HTML...
         </div>
       ) : (
-        <div className="ios-scroll overflow-auto h-[64dvh] sm:h-[74dvh] w-full">
-          <iframe
-            ref={iframeRef}
-            onLoad={() => {
-              onLoad();
-              syncPinsToIframe();
+        <div
+          className="relative mx-auto"
+          style={{
+            width: scale > 1 && scaledWidth ? `${scaledWidth}px` : '100%',
+            height: scaledHeight ? `${scaledHeight}px` : 'auto',
+            minHeight: '60dvh',
+          }}
+        >
+          <div
+            ref={stageRef}
+            onClick={handleStageClick}
+            className={`relative origin-top-left ${noteMode ? 'cursor-crosshair' : ''}`}
+            style={{
+              width: naturalSize.width > 0 && scale !== 1 ? `${naturalSize.width}px` : '100%',
+              transform: scale === 1 ? 'none' : `scale(${scale})`,
+              willChange: 'transform',
             }}
-            title={title}
-            srcDoc={srcDoc}
-            sandbox="allow-scripts allow-same-origin"
-            className="w-full h-full min-h-[64dvh] sm:min-h-[74dvh] bg-white block border-0"
-          />
+          >
+            <div ref={shadowHostRef} className="w-full" />
+            {htmlNotes.map((note, idx) => (
+              <button
+                key={note.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenNote(note);
+                }}
+                style={{
+                  left: `${note.xPct ?? 88}%`,
+                  top: `${note.yPct ?? 12}%`,
+                  transform: 'translate(-50%, -50%)',
+                }}
+                title={note.content}
+                className={`absolute z-10 w-7 h-7 rounded-full border-2 shadow-md flex items-center justify-center text-[11px] font-bold hover:scale-110 transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.pin || NOTE_COLOR_MAP.amber.pin}`}
+              >
+                {idx + 1}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </div>
   );
-}
+});
 
 export default function App() {
   const [darkMode, setDarkMode] = useState<boolean>(() => safeStorageGet(STORAGE_KEYS.THEME, false));
@@ -795,6 +996,11 @@ export default function App() {
   const [noteMode, setNoteMode] = useState(false);
   const [activeNoteDraft, setActiveNoteDraft] = useState<NoteDraft | null>(null);
   const [noteSaving, setNoteSaving] = useState(false);
+  const [lookupReq, setLookupReq] = useState<LookupRequest | null>(null);
+  const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupTab, setLookupTab] = useState<'word' | 'sentence'>('word');
+  const [onlineTranslation, setOnlineTranslation] = useState<string | null>(null);
+  const [onlineLoading, setOnlineLoading] = useState(false);
 
   const [activeBookId, setActiveBookId] = useState<string>(allBooks[0]?.id || '');
   const [viewFormat, setViewFormat] = useState<'html' | 'pdf'>('html');
@@ -814,7 +1020,6 @@ export default function App() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const readerMainRef = useRef<HTMLElement | null>(null);
-  const htmlIframeRef = useRef<HTMLIFrameElement | null>(null);
   const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
   const zoomRef = useRef<number>(100);
   const toastTimerRef = useRef<number | null>(null);
@@ -920,37 +1125,10 @@ export default function App() {
 
     const onWindowBlur = () => {
       if (!currentUser) return;
-      if (document.activeElement === htmlIframeRef.current) return;
       setPrivacyShield({
         active: true,
         message: 'Nội dung đã tạm ẩn khi mở ứng dụng khác hoặc công cụ chụp màn hình.',
       });
-    };
-
-    const onMessage = (e: MessageEvent) => {
-      const d = e.data;
-      if (!d || typeof d !== 'object') return;
-      if (d.type === 'DUONGDAI_BLOCKED_ACTION') {
-        showBlockedNotice(d.reason || 'general');
-      } else if (d.type === 'DUONGDAI_HTML_ADD_NOTE') {
-        const { activeBook: b, activeVolume: v } = latestStateRef.current;
-        if (!b || !v) return;
-        setActiveNoteDraft({
-          bookId: b.id,
-          bookTitle: b.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
-          volumeTitle: v.titleVi,
-          format: 'html',
-          xPct: d.xPct,
-          yPct: d.yPct,
-          color: 'amber',
-          content: '',
-        });
-      } else if (d.type === 'DUONGDAI_HTML_OPEN_NOTE') {
-        const found = latestStateRef.current.notes.find((n) => n.id === d.noteId);
-        if (found) {
-          setActiveNoteDraft({ ...found });
-        }
-      }
     };
 
     window.addEventListener('keydown', onKeyDown, true);
@@ -958,7 +1136,6 @@ export default function App() {
     window.addEventListener('beforeprint', onBeforePrint, true);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', onWindowBlur);
-    window.addEventListener('message', onMessage);
 
     return () => {
       window.print = originalPrint;
@@ -967,7 +1144,6 @@ export default function App() {
       window.removeEventListener('beforeprint', onBeforePrint, true);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
-      window.removeEventListener('message', onMessage);
     };
   }, [showBlockedNotice, currentUser]);
 
@@ -1236,22 +1412,36 @@ export default function App() {
 
   useEffect(() => {
     zoomRef.current = pdfZoom;
-    try {
-      const doc = htmlIframeRef.current?.contentDocument;
-      if (doc?.documentElement) {
-        (doc.documentElement.style as any).zoom = String(pdfZoom / 100);
-      }
-    } catch {}
   }, [pdfZoom]);
 
   const attachZoomGestures = (target: HTMLElement | Document | null) => {
     if (!target) return () => {};
+    let pendingZoom: number | null = null;
+    let zoomRaf = 0;
+
+    const scheduleZoom = (nextZoom: number) => {
+      const clamped = Math.max(50, Math.min(250, Math.round(nextZoom)));
+      if (clamped === zoomRef.current && pendingZoom === null) return;
+      pendingZoom = clamped;
+      if (!zoomRaf) {
+        zoomRaf = requestAnimationFrame(() => {
+          zoomRaf = 0;
+          if (pendingZoom !== null) {
+            const val = pendingZoom;
+            pendingZoom = null;
+            setPdfZoom((prev) => (prev === val ? prev : val));
+          }
+        });
+      }
+    };
+
     const onWheel = (e: Event) => {
       const we = e as WheelEvent;
       if (!we.ctrlKey && !we.metaKey) return;
       we.preventDefault();
+      const base = pendingZoom ?? zoomRef.current;
       const step = we.deltaY < 0 ? 10 : -10;
-      setPdfZoom((z) => Math.max(50, Math.min(250, z + step)));
+      scheduleZoom(base + step);
     };
     const getDist = (t1: Touch, t2: Touch) =>
       Math.hypot(t1.clientX - t2.clientX, t1.clientY - t2.clientY);
@@ -1266,7 +1456,7 @@ export default function App() {
       if (te.touches.length === 2 && pinchRef.current) {
         te.preventDefault();
         const ratio = getDist(te.touches[0], te.touches[1]) / Math.max(10, pinchRef.current.dist);
-        setPdfZoom(Math.max(50, Math.min(250, Math.round(pinchRef.current.startZoom * ratio))));
+        scheduleZoom(pinchRef.current.startZoom * ratio);
       }
     };
     const onTouchEnd = () => { pinchRef.current = null; };
@@ -1278,6 +1468,7 @@ export default function App() {
     target.addEventListener('touchcancel', onTouchEnd);
 
     return () => {
+      if (zoomRaf) cancelAnimationFrame(zoomRaf);
       target.removeEventListener('wheel', onWheel);
       target.removeEventListener('touchstart', onTouchStart);
       target.removeEventListener('touchmove', onTouchMove);
@@ -1290,15 +1481,105 @@ export default function App() {
     return attachZoomGestures(readerMainRef.current);
   }, [currentUser]);
 
-  const handleHtmlIframeLoad = () => {
-    try {
-      const doc = htmlIframeRef.current?.contentDocument;
-      if (!doc) return;
-      if (doc.documentElement) {
-        (doc.documentElement.style as any).zoom = String(zoomRef.current / 100);
+  const handleHtmlAddNote = useCallback((xPct: number, yPct: number) => {
+    const { activeBook: b, activeVolume: v } = latestStateRef.current;
+    if (!b || !v) return;
+    setActiveNoteDraft({
+      bookId: b.id,
+      bookTitle: b.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
+      volumeTitle: v.titleVi,
+      format: 'html',
+      xPct,
+      yPct,
+      color: 'amber',
+      content: '',
+    });
+  }, []);
+
+  const handleHtmlOpenNote = useCallback((note: UserNote) => {
+    setActiveNoteDraft({ ...note });
+  }, []);
+
+  const handleLookupWord = useCallback((req: LookupRequest) => {
+    setLookupReq(req);
+    setLookupQuery(req.word);
+    setLookupTab('word');
+    setOnlineTranslation(null);
+  }, []);
+
+  const openManualLookup = useCallback(() => {
+    setLookupReq({
+      word: '',
+      sentence: '',
+      format: viewFormat,
+      page: viewFormat === 'pdf' ? pdfPage : undefined,
+      xPct: 86,
+      yPct: 14,
+    });
+    setLookupQuery('');
+    setLookupTab('word');
+    setOnlineTranslation(null);
+  }, [viewFormat, pdfPage]);
+
+  const activeLookupText = useMemo(() => {
+    if (!lookupReq) return '';
+    if (lookupTab === 'sentence' && lookupReq.sentence) return lookupReq.sentence;
+    return lookupQuery.trim() || lookupReq.word;
+  }, [lookupReq, lookupTab, lookupQuery]);
+
+  const offlineLookup = useMemo(() => lookupOfflineDict(activeLookupText), [activeLookupText]);
+
+  useEffect(() => {
+    if (!lookupReq || !activeLookupText) {
+      setOnlineTranslation(null);
+      setOnlineLoading(false);
+      return;
+    }
+    // Skip online fetch if exact offline dictionary hit exists in word mode
+    if (lookupTab === 'word' && offlineLookup.exact) {
+      setOnlineTranslation(null);
+      setOnlineLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setOnlineLoading(true);
+    setOnlineTranslation(null);
+    translateFreeOnline(activeLookupText).then((res) => {
+      if (cancelled) return;
+      setOnlineTranslation(res);
+      setOnlineLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [lookupReq, activeLookupText, lookupTab, offlineLookup.exact]);
+
+  const saveLookupToNote = () => {
+    if (!lookupReq || !activeBook || !activeVolume) return;
+    const target = activeLookupText;
+    if (!target) return;
+    const parts: string[] = [];
+    if (offlineLookup.exact) {
+      parts.push(`${offlineLookup.exact.zh} (${offlineLookup.exact.pinyin}): ${offlineLookup.exact.vi}`);
+    } else {
+      parts.push(target);
+      if (onlineTranslation) parts.push(`→ ${onlineTranslation}`);
+      if (offlineLookup.breakdown.length > 0) {
+        parts.push(
+          offlineLookup.breakdown.map((b: DictEntry) => `${b.zh} (${b.pinyin}): ${b.vi}`).join(' · ')
+        );
       }
-      attachZoomGestures(doc);
-    } catch {}
+    }
+    setActiveNoteDraft({
+      bookId: activeBook.id,
+      bookTitle: activeBook.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
+      volumeTitle: activeVolume.titleVi,
+      format: lookupReq.format,
+      page: lookupReq.page,
+      xPct: lookupReq.xPct ?? 86,
+      yPct: lookupReq.yPct ?? 14,
+      color: 'sky',
+      content: parts.join('\n'),
+    });
+    setLookupReq(null);
   };
 
   useEffect(() => {
@@ -1406,6 +1687,15 @@ export default function App() {
     </div>
   );
 
+  const currentBookPdfNotes = useMemo(
+    () => notes.filter((n) => n.bookId === activeBook?.id && n.format === 'pdf'),
+    [notes, activeBook?.id]
+  );
+  const currentBookHtmlNotes = useMemo(
+    () => notes.filter((n) => n.bookId === activeBook?.id && n.format === 'html'),
+    [notes, activeBook?.id]
+  );
+
   if (authChecking) {
     return (
       <>
@@ -1456,8 +1746,6 @@ export default function App() {
     : CURRICULUM_DATA;
   const totalPct = allBooks.length ? Math.round((progress.completedIds.length / allBooks.length) * 100) : 0;
 
-  const currentBookPdfNotes = notes.filter((n) => n.bookId === activeBook?.id && n.format === 'pdf');
-  const currentBookHtmlNotes = notes.filter((n) => n.bookId === activeBook?.id && n.format === 'html');
   const filteredNotebook = notes.filter((n) => {
     if (noteFilterBook === 'CURRENT' && n.bookId !== activeBook?.id) return false;
     const q = noteSearch.trim().toLowerCase();
@@ -1619,7 +1907,148 @@ export default function App() {
         )}
 
         {/* Cửa sổ tạo / sửa ghi chú trực tiếp */}
-        {activeNoteDraft && (
+        {lookupReq && (
+        <div className="fixed inset-x-0 bottom-0 sm:inset-auto sm:right-5 sm:bottom-24 z-40 p-2.5 sm:p-0 pointer-events-none">
+          <div className={`pointer-events-auto w-full sm:w-[400px] max-h-[72dvh] overflow-y-auto ios-scroll rounded-2xl border shadow-2xl p-4 space-y-3 safe-bottom ${theme.bgSurface}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Languages className="w-4 h-4 text-sky-600 shrink-0" />
+                <h3 className="text-sm font-semibold truncate">Tra từ Hán–Việt</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLookupReq(null)}
+                className="p-1.5 rounded-lg opacity-75 hover:opacity-100 touch-manipulation"
+                aria-label="Đóng tra từ"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={lookupQuery}
+                onChange={(e) => {
+                  setLookupQuery(e.target.value);
+                  setLookupTab('word');
+                }}
+                placeholder="Gõ chữ Hán hoặc cụm từ cần tra..."
+                className={`flex-1 px-3 py-2 rounded-lg border text-base sm:text-sm ${theme.bgInput}`}
+              />
+              {lookupReq.sentence && lookupReq.sentence !== lookupReq.word && (
+                <button
+                  type="button"
+                  onClick={() => setLookupTab((t) => (t === 'word' ? 'sentence' : 'word'))}
+                  className={`px-2.5 py-2 rounded-lg border text-xs font-medium shrink-0 touch-manipulation ${
+                    lookupTab === 'sentence' ? theme.accentBg : theme.bgSidebar
+                  }`}
+                >
+                  {lookupTab === 'sentence' ? 'Xem từ' : 'Dịch câu'}
+                </button>
+              )}
+            </div>
+
+            {activeLookupText ? (
+              <div className="space-y-2.5">
+                <div className={`rounded-xl border p-3 space-y-1.5 ${theme.bgSidebar}`}>
+                  <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                    <span className="text-lg font-bold tracking-wide">{activeLookupText}</span>
+                    {offlineLookup.exact && (
+                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                        {offlineLookup.exact.pinyin}
+                      </span>
+                    )}
+                  </div>
+
+                  {offlineLookup.exact ? (
+                    <>
+                      <p className="text-sm font-medium">{offlineLookup.exact.vi}</p>
+                      {offlineLookup.exact.note && (
+                        <p className={`text-[11px] ${theme.textMuted}`}>Ghi chú: {offlineLookup.exact.note}</p>
+                      )}
+                    </>
+                  ) : onlineLoading ? (
+                    <div className={`flex items-center gap-1.5 text-xs ${theme.textMuted}`}>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Đang tra nghĩa...</span>
+                    </div>
+                  ) : onlineTranslation ? (
+                    <div className="space-y-1">
+                      <p className="text-sm font-medium">{onlineTranslation}</p>
+                      <p className={`text-[10px] ${theme.textMuted}`}>
+                        Bản dịch nhanh miễn phí (không dùng AI — có thể mang tính tham khảo).
+                      </p>
+                    </div>
+                  ) : (
+                    <p className={`text-xs ${theme.textMuted}`}>
+                      Chưa có trong từ điển cơ bản. Bạn có thể bấm Hanzii / 萌典 bên dưới để xem chi tiết.
+                    </p>
+                  )}
+                </div>
+
+                {offlineLookup.breakdown.length > 0 && (!offlineLookup.exact || offlineLookup.breakdown.length > 1) && (
+                  <div className="space-y-1.5">
+                    <p className={`text-[11px] font-medium ${theme.textMuted}`}>Tách từ quen thuộc trong cụm/câu:</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {offlineLookup.breakdown.map((item) => (
+                        <button
+                          key={item.zh}
+                          type="button"
+                          onClick={() => {
+                            setLookupQuery(item.zh);
+                            setLookupTab('word');
+                          }}
+                          className={`text-left px-2 py-1 rounded-lg border text-xs touch-manipulation ${theme.bgSurface} ${theme.bgSurfaceHover}`}
+                        >
+                          <span className="font-semibold">{item.zh}</span>{' '}
+                          <span className="text-[11px] opacity-70">({item.pinyin})</span>:{' '}
+                          <span>{item.vi}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <a
+                      href={`https://hanzii.net/search/word/${encodeURIComponent(activeLookupText)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center gap-1 underline ${theme.accentText}`}
+                    >
+                      Hanzii <ExternalLink className="w-3 h-3" />
+                    </a>
+                    <a
+                      href={`https://www.moedict.tw/${encodeURIComponent(activeLookupText)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={`inline-flex items-center gap-1 underline ${theme.accentText}`}
+                    >
+                      萌典 <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={saveLookupToNote}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 touch-manipulation ${theme.accentBg}`}
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    Lưu vào Sổ tay
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <p className={`text-xs ${theme.textMuted}`}>
+                Chạm trực tiếp vào bất kỳ chữ Hán nào trên sách HTML hoặc PDF chữ, hoặc gõ từ cần tra vào ô trên (dùng cho PDF scan).
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeNoteDraft && (
           <div className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-4" onClick={() => setActiveNoteDraft(null)}>
             <div
               onClick={(e) => e.stopPropagation()}
@@ -1813,7 +2242,16 @@ export default function App() {
                         className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${noteMode ? 'bg-amber-500 text-white border-amber-600' : theme.bgSidebar}`}
                       >
                         <StickyNote className="w-3.5 h-3.5" />
-                        <span>{noteMode ? 'Đang ghim: chạm vào trang' : 'Ghi chú trực tiếp'}</span>
+                        <span>{noteMode ? 'Đang ghim: chạm vào trang' : 'Ghi chú'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openManualLookup}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${theme.bgSidebar}`}
+                        title="Tra từ Hán–Việt nhanh (hoặc chạm trực tiếp vào chữ Hán trên trang)"
+                      >
+                        <Languages className="w-3.5 h-3.5" />
+                        <span>Tra từ</span>
                       </button>
                     </div>
                     <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
@@ -1824,14 +2262,16 @@ export default function App() {
                   </div>
                   <ProtectedHtmlViewer
                     htmlPath={activeBook.htmlPath}
-                    title={activeBook.titleVi}
-                    iframeRef={htmlIframeRef}
-                    onLoad={handleHtmlIframeLoad}
+                    zoom={pdfZoom}
                     darkMode={darkMode}
                     htmlNotes={currentBookHtmlNotes}
                     noteMode={noteMode}
+                    scrollContainerRef={readerMainRef}
                     scrollTargetPct={htmlScrollPct}
                     scrollSignal={htmlScrollSignal}
+                    onAddNote={handleHtmlAddNote}
+                    onOpenNote={handleHtmlOpenNote}
+                    onLookupWord={handleLookupWord}
                     onBlocked={showBlockedNotice}
                   />
                 </>
@@ -1846,6 +2286,15 @@ export default function App() {
                       >
                         <StickyNote className="w-3.5 h-3.5" />
                         <span>{noteMode ? 'Chạm vào trang PDF' : 'Ghi chú'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={openManualLookup}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 touch-manipulation ${theme.bgSidebar}`}
+                        title="Tra từ Hán–Việt nhanh (chạm vào chữ trên PDF chữ hoặc gõ tay với PDF scan)"
+                      >
+                        <Languages className="w-3.5 h-3.5" />
+                        <span>Tra từ</span>
                       </button>
                       <span className="hidden md:flex text-xs font-medium items-center gap-1.5 truncate max-w-[180px]">
                         <FileText className="w-4 h-4 text-amber-600 shrink-0" />
@@ -1890,6 +2339,7 @@ export default function App() {
                       });
                     }}
                     onOpenNote={(note) => setActiveNoteDraft({ ...note })}
+                    onLookupWord={handleLookupWord}
                     onBlocked={showBlockedNotice}
                     onNumPages={setPdfNumPages}
                     onPageChange={(p) => {
