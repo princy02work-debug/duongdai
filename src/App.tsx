@@ -6,7 +6,7 @@ import {
   Repeat, ChevronUp, ZoomIn, ZoomOut, ChevronLeft, X, BookMarked,
   Check, Volume2, SkipBack, SkipForward, ShieldAlert, EyeOff,
   StickyNote, Trash2, Plus, MapPin, Edit3,
-  Languages, BookmarkPlus, ExternalLink, Loader2,
+  Languages, BookmarkPlus, ExternalLink, Loader2, Highlighter,
 } from 'lucide-react';
 import { loadCurriculum, BookItem } from './data/loadCurriculum';
 import {
@@ -65,6 +65,13 @@ interface NoteDraft {
   content: string;
 }
 
+interface HighlightRect {
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+}
+
 interface LookupRequest {
   word: string;
   sentence: string;
@@ -72,6 +79,7 @@ interface LookupRequest {
   page?: number;
   xPct?: number;
   yPct?: number;
+  highlightRect?: HighlightRect;
 }
 
 interface PdfTextHit {
@@ -85,12 +93,27 @@ interface PdfTextHit {
   lineOffset: number;
 }
 
-const NOTE_COLOR_MAP: Record<NoteColor, { hex: string; label: string; dot: string; pin: string; badge: string }> = {
-  amber: { hex: '#D97706', label: 'Vàng', dot: 'bg-amber-500', pin: 'bg-amber-500 text-white border-amber-200', badge: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' },
-  sky: { hex: '#0284C7', label: 'Xanh dương', dot: 'bg-sky-500', pin: 'bg-sky-600 text-white border-sky-200', badge: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30' },
-  emerald: { hex: '#059669', label: 'Xanh lá', dot: 'bg-emerald-500', pin: 'bg-emerald-600 text-white border-emerald-200', badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' },
-  rose: { hex: '#E11D48', label: 'Hồng', dot: 'bg-rose-500', pin: 'bg-rose-600 text-white border-rose-200', badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30' },
+const NOTE_COLOR_MAP: Record<NoteColor, { hex: string; label: string; dot: string; pin: string; badge: string; hl: string }> = {
+  amber: { hex: '#D97706', label: 'Vàng', dot: 'bg-amber-500', pin: 'bg-amber-500 text-white border-amber-200', badge: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30', hl: 'bg-amber-300/45 border-b-2 border-amber-500/80 hover:bg-amber-300/65' },
+  sky: { hex: '#0284C7', label: 'Xanh dương', dot: 'bg-sky-500', pin: 'bg-sky-600 text-white border-sky-200', badge: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30', hl: 'bg-sky-300/45 border-b-2 border-sky-500/80 hover:bg-sky-300/65' },
+  emerald: { hex: '#059669', label: 'Xanh lá', dot: 'bg-emerald-500', pin: 'bg-emerald-600 text-white border-emerald-200', badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30', hl: 'bg-emerald-300/45 border-b-2 border-emerald-500/80 hover:bg-emerald-300/65' },
+  rose: { hex: '#E11D48', label: 'Hồng', dot: 'bg-rose-500', pin: 'bg-rose-600 text-white border-rose-200', badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30', hl: 'bg-rose-300/45 border-b-2 border-rose-500/80 hover:bg-rose-300/65' },
 };
+
+const HL_META_RE = /\n?\[hl:([0-9.]+),([0-9.]+)\]\s*$/;
+
+function parseHighlightNote(content: string): { cleanContent: string; wPct: number; hPct: number } | null {
+  const m = content.match(HL_META_RE);
+  if (!m) return null;
+  const wPct = Number(m[1]);
+  const hPct = Number(m[2]);
+  if (!Number.isFinite(wPct) || !Number.isFinite(hPct) || wPct <= 0 || hPct <= 0) return null;
+  return { cleanContent: content.replace(HL_META_RE, '').trim(), wPct, hPct };
+}
+
+function stripHighlightMeta(content: string): string {
+  return content.replace(HL_META_RE, '').trim();
+}
 
 const STORAGE_KEYS = {
   USERS: 'duongdai_users_v1',
@@ -264,6 +287,8 @@ function LazyPdfPage({
   onAddNoteAt,
   onOpenNote,
   onLookupWord,
+  activeHighlight,
+  activeHighlightColor,
   onVisible,
   onBlocked,
 }: {
@@ -279,6 +304,8 @@ function LazyPdfPage({
   onAddNoteAt: (page: number, xPct: number, yPct: number) => void;
   onOpenNote: (note: UserNote) => void;
   onLookupWord: (req: LookupRequest) => void;
+  activeHighlight: HighlightRect | null;
+  activeHighlightColor: NoteColor;
   onVisible: (p: number) => void;
   onBlocked: (reason?: string) => void;
 }) {
@@ -430,16 +457,21 @@ function LazyPdfPage({
                     const charInSpan = Math.floor(ratio * hit.str.length);
                     const extracted = extractWordAndSentence(hit.lineContext, hit.lineOffset + charInSpan);
                     if (extracted) {
-                      const pageRect = containerRef.current?.getBoundingClientRect();
-                      const xPct = pageRect?.width ? Number((((e.clientX - pageRect.left) / pageRect.width) * 100).toFixed(2)) : 50;
-                      const yPct = pageRect?.height ? Number((((e.clientY - pageRect.top) / pageRect.height) * 100).toFixed(2)) : 50;
+                      const wordIdxInSpan = hit.str.indexOf(extracted.word);
+                      const startIdx = wordIdxInSpan >= 0 ? wordIdxInSpan : Math.max(0, Math.min(hit.str.length - 1, charInSpan));
+                      const charW = hit.widthPct / Math.max(1, hit.str.length);
+                      const hlLeft = Number((hit.leftPct + startIdx * charW).toFixed(2));
+                      const hlWidth = Number(Math.max(1.2, Math.min(hit.widthPct - startIdx * charW, extracted.word.length * charW)).toFixed(2));
+                      const hlTop = Number(hit.topPct.toFixed(2));
+                      const hlHeight = Number(hit.heightPct.toFixed(2));
                       onLookupWord({
                         word: extracted.word,
                         sentence: extracted.sentence,
                         format: 'pdf',
                         page: pageNumber,
-                        xPct,
-                        yPct,
+                        xPct: hlLeft,
+                        yPct: hlTop,
+                        highlightRect: { leftPct: hlLeft, topPct: hlTop, widthPct: hlWidth, heightPct: hlHeight },
                       });
                     }
                   }}
@@ -467,26 +499,62 @@ function LazyPdfPage({
         </div>
       )}
 
-      {/* Ghim ghi chú trực tiếp trên trang PDF */}
-      {pageNotes.map((note, idx) => (
-        <button
-          key={note.id}
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenNote(note);
-          }}
+      {/* Vệt highlight tạm thời khi đang tra từ trên trang PDF */}
+      {shouldRender && activeHighlight && (
+        <div
           style={{
-            left: `${note.xPct ?? 88}%`,
-            top: `${note.yPct ?? 12}%`,
-            transform: 'translate(-50%, -50%)',
+            left: `${activeHighlight.leftPct}%`,
+            top: `${activeHighlight.topPct}%`,
+            width: `${activeHighlight.widthPct}%`,
+            height: `${activeHighlight.heightPct}%`,
           }}
-          title={note.content}
-          className={`absolute z-10 w-7 h-7 rounded-full border-2 shadow-md flex items-center justify-center text-[11px] font-bold hover:scale-110 transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.pin || NOTE_COLOR_MAP.amber.pin}`}
-        >
-          {idx + 1}
-        </button>
-      ))}
+          className={`absolute z-[9] rounded-[3px] pointer-events-none transition-all ${NOTE_COLOR_MAP[activeHighlightColor]?.hl || NOTE_COLOR_MAP.amber.hl}`}
+        />
+      )}
+
+      {/* Ghim ghi chú & vệt highlight đã lưu trực tiếp trên trang PDF */}
+      {pageNotes.map((note, idx) => {
+        const hl = parseHighlightNote(note.content);
+        if (hl) {
+          return (
+            <button
+              key={note.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenNote(note);
+              }}
+              style={{
+                left: `${note.xPct ?? 10}%`,
+                top: `${note.yPct ?? 10}%`,
+                width: `${hl.wPct}%`,
+                height: `${hl.hPct}%`,
+              }}
+              title={hl.cleanContent}
+              className={`absolute z-10 rounded-[3px] cursor-pointer transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.hl || NOTE_COLOR_MAP.amber.hl}`}
+            />
+          );
+        }
+        return (
+          <button
+            key={note.id}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenNote(note);
+            }}
+            style={{
+              left: `${note.xPct ?? 88}%`,
+              top: `${note.yPct ?? 12}%`,
+              transform: 'translate(-50%, -50%)',
+            }}
+            title={note.content}
+            className={`absolute z-10 w-7 h-7 rounded-full border-2 shadow-md flex items-center justify-center text-[11px] font-bold hover:scale-110 transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.pin || NOTE_COLOR_MAP.amber.pin}`}
+          >
+            {idx + 1}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -504,6 +572,9 @@ function StaticPdfViewer({
   onAddNoteAt,
   onOpenNote,
   onLookupWord,
+  activeLookupPage,
+  activeHighlight,
+  activeHighlightColor,
   onBlocked,
 }: {
   pdfPath: string;
@@ -518,6 +589,9 @@ function StaticPdfViewer({
   onAddNoteAt: (page: number, xPct: number, yPct: number) => void;
   onOpenNote: (note: UserNote) => void;
   onLookupWord: (req: LookupRequest) => void;
+  activeLookupPage?: number;
+  activeHighlight: HighlightRect | null;
+  activeHighlightColor: NoteColor;
   onBlocked: (reason?: string) => void;
 }) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
@@ -628,6 +702,8 @@ function StaticPdfViewer({
             onAddNoteAt={onAddNoteAt}
             onOpenNote={onOpenNote}
             onLookupWord={onLookupWord}
+            activeHighlight={activeLookupPage === pNum ? activeHighlight : null}
+            activeHighlightColor={activeHighlightColor}
             onVisible={onPageChange}
             onBlocked={onBlocked}
           />
@@ -649,6 +725,8 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   onAddNote,
   onOpenNote,
   onLookupWord,
+  activeHighlight,
+  activeHighlightColor,
   onBlocked,
 }: {
   htmlPath: string;
@@ -662,6 +740,8 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   onAddNote: (xPct: number, yPct: number) => void;
   onOpenNote: (note: UserNote) => void;
   onLookupWord: (req: LookupRequest) => void;
+  activeHighlight: HighlightRect | null;
+  activeHighlightColor: NoteColor;
   onBlocked: (reason?: string) => void;
 }) {
   const [parsed, setParsed] = useState<ParsedShadowHtml | null>(null);
@@ -845,53 +925,108 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
       return;
     }
 
-    // Normal reading mode: tap Chinese text inside Shadow DOM to look up word & sentence
-    const shadow = shadowHostRef.current?.shadowRoot as any;
-    let textNode: Node | null = null;
-    let offset = 0;
+    // Normal reading mode: pinpoint exact tapped Chinese character inside Shadow DOM (works on Safari iOS/macOS & Chrome at any zoom)
+    const path = (e.nativeEvent as any).composedPath?.() as Node[] | undefined;
+    const hitEl = path?.find(
+      (n): n is HTMLElement =>
+        Boolean(n) &&
+        n.nodeType === Node.ELEMENT_NODE &&
+        n !== shadowHostRef.current &&
+        hasChineseChar(n.textContent || '')
+    );
+    if (!hitEl) return;
 
-    try {
-      if (shadow && typeof shadow.caretPositionFromPoint === 'function') {
-        const pos = shadow.caretPositionFromPoint(e.clientX, e.clientY);
-        if (pos) {
-          textNode = pos.offsetNode;
-          offset = pos.offset || 0;
+    const clickX = e.clientX;
+    const clickY = e.clientY;
+    const range = document.createRange();
+    const walker = document.createTreeWalker(hitEl, NodeFilter.SHOW_TEXT);
+
+    let bestNode: Text | null = null;
+    let bestOffset = -1;
+    let bestDist = Infinity;
+
+    let current: Node | null;
+    while ((current = walker.nextNode())) {
+      const tNode = current as Text;
+      const txt = tNode.textContent || '';
+      if (!hasChineseChar(txt)) continue;
+
+      range.selectNodeContents(tNode);
+      const nodeRect = range.getBoundingClientRect();
+      if (
+        clickX < nodeRect.left - 12 ||
+        clickX > nodeRect.right + 12 ||
+        clickY < nodeRect.top - 12 ||
+        clickY > nodeRect.bottom + 12
+      ) {
+        continue;
+      }
+
+      for (let i = 0; i < txt.length; i++) {
+        if (!hasChineseChar(txt[i])) continue;
+        range.setStart(tNode, i);
+        range.setEnd(tNode, i + 1);
+        const r = range.getBoundingClientRect();
+        if (!r.width && !r.height) continue;
+
+        if (clickX >= r.left - 4 && clickX <= r.right + 4 && clickY >= r.top - 4 && clickY <= r.bottom + 4) {
+          bestNode = tNode;
+          bestOffset = i;
+          bestDist = 0;
+          break;
         }
-      } else if (typeof (document as any).caretPositionFromPoint === 'function') {
-        const pos = (document as any).caretPositionFromPoint(e.clientX, e.clientY);
-        if (pos) {
-          textNode = pos.offsetNode;
-          offset = pos.offset || 0;
-        }
-      } else if (typeof (document as any).caretRangeFromPoint === 'function') {
-        const range = (document as any).caretRangeFromPoint(e.clientX, e.clientY);
-        if (range) {
-          textNode = range.startContainer;
-          offset = range.startOffset || 0;
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const dist = Math.hypot(clickX - cx, clickY - cy);
+        if (dist < bestDist && dist < Math.max(24, r.height * 1.4)) {
+          bestDist = dist;
+          bestNode = tNode;
+          bestOffset = i;
         }
       }
-    } catch {}
-
-    // Fallback: inspect composedPath element text if caret API returned host
-    if (textNode && textNode.nodeType === Node.TEXT_NODE && textNode.textContent) {
-      const parentText = textNode.parentElement?.textContent || textNode.textContent;
-      const nodeText = textNode.textContent;
-      const idxInParent = parentText.indexOf(nodeText);
-      const totalOffset = idxInParent >= 0 ? idxInParent + offset : offset;
-      const extracted = extractWordAndSentence(parentText, totalOffset);
-      if (extracted) {
-        onLookupWord({ word: extracted.word, sentence: extracted.sentence, format: 'html', xPct, yPct });
-        return;
-      }
+      if (bestDist === 0) break;
     }
 
-    const path = (e.nativeEvent as any).composedPath?.() as HTMLElement[] | undefined;
-    const hitEl = path?.find((el) => el && el.nodeType === Node.ELEMENT_NODE && hasChineseChar(el.textContent || ''));
-    if (hitEl?.textContent) {
-      const extracted = extractWordAndSentence(hitEl.textContent, 0);
-      if (extracted) {
-        onLookupWord({ word: extracted.word, sentence: extracted.sentence, format: 'html', xPct, yPct });
-      }
+    if (!bestNode || bestOffset < 0) return;
+
+    const blockEl = bestNode.parentElement?.closest('p, li, td, th, h1, h2, h3, h4, blockquote, div') || bestNode.parentElement;
+    const fullText = blockEl?.textContent || bestNode.textContent || '';
+    const nodeText = bestNode.textContent || '';
+    const idxInBlock = fullText.indexOf(nodeText);
+    const totalOffset = idxInBlock >= 0 ? idxInBlock + bestOffset : bestOffset;
+    const extracted = extractWordAndSentence(fullText, totalOffset);
+    if (extracted) {
+      let highlightRect: HighlightRect | undefined;
+      try {
+        const wLen = Math.max(1, extracted.word.length);
+        let wStart = bestOffset;
+        const localSearchStart = Math.max(0, bestOffset - wLen + 1);
+        const foundIdx = nodeText.indexOf(extracted.word, localSearchStart);
+        if (foundIdx >= 0 && foundIdx <= bestOffset) {
+          wStart = foundIdx;
+        }
+        const wEnd = Math.min(nodeText.length, wStart + wLen);
+        range.setStart(bestNode, wStart);
+        range.setEnd(bestNode, wEnd);
+        const wRect = range.getBoundingClientRect();
+        if (wRect.width > 0 && wRect.height > 0) {
+          highlightRect = {
+            leftPct: Number(Math.max(0, Math.min(98, ((wRect.left - rect.left) / rect.width) * 100)).toFixed(2)),
+            topPct: Number(Math.max(0, Math.min(99, ((wRect.top - rect.top) / rect.height) * 100)).toFixed(2)),
+            widthPct: Number(Math.max(0.8, Math.min(100, (wRect.width / rect.width) * 100)).toFixed(2)),
+            heightPct: Number(Math.max(0.2, Math.min(20, (wRect.height / rect.height) * 100)).toFixed(2)),
+          };
+        }
+      } catch {}
+
+      onLookupWord({
+        word: extracted.word,
+        sentence: extracted.sentence,
+        format: 'html',
+        xPct: highlightRect ? highlightRect.leftPct : xPct,
+        yPct: highlightRect ? highlightRect.topPct : yPct,
+        highlightRect,
+      });
     }
   };
 
@@ -920,7 +1055,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
         <div
           className="relative mx-auto"
           style={{
-            width: scale > 1 && scaledWidth ? `${scaledWidth}px` : '100%',
+            width: scaledWidth ? `${scaledWidth}px` : '100%',
             height: scaledHeight ? `${scaledHeight}px` : 'auto',
             minHeight: '60dvh',
           }}
@@ -936,25 +1071,59 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
             }}
           >
             <div ref={shadowHostRef} className="w-full" />
-            {htmlNotes.map((note, idx) => (
-              <button
-                key={note.id}
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpenNote(note);
-                }}
+            {activeHighlight && (
+              <div
                 style={{
-                  left: `${note.xPct ?? 88}%`,
-                  top: `${note.yPct ?? 12}%`,
-                  transform: 'translate(-50%, -50%)',
+                  left: `${activeHighlight.leftPct}%`,
+                  top: `${activeHighlight.topPct}%`,
+                  width: `${activeHighlight.widthPct}%`,
+                  height: `${activeHighlight.heightPct}%`,
                 }}
-                title={note.content}
-                className={`absolute z-10 w-7 h-7 rounded-full border-2 shadow-md flex items-center justify-center text-[11px] font-bold hover:scale-110 transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.pin || NOTE_COLOR_MAP.amber.pin}`}
-              >
-                {idx + 1}
-              </button>
-            ))}
+                className={`absolute z-[9] rounded-[3px] pointer-events-none transition-all ${NOTE_COLOR_MAP[activeHighlightColor]?.hl || NOTE_COLOR_MAP.amber.hl}`}
+              />
+            )}
+            {htmlNotes.map((note, idx) => {
+              const hl = parseHighlightNote(note.content);
+              if (hl) {
+                return (
+                  <button
+                    key={note.id}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenNote(note);
+                    }}
+                    style={{
+                      left: `${note.xPct ?? 10}%`,
+                      top: `${note.yPct ?? 10}%`,
+                      width: `${hl.wPct}%`,
+                      height: `${hl.hPct}%`,
+                    }}
+                    title={hl.cleanContent}
+                    className={`absolute z-10 rounded-[3px] cursor-pointer transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.hl || NOTE_COLOR_MAP.amber.hl}`}
+                  />
+                );
+              }
+              return (
+                <button
+                  key={note.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenNote(note);
+                  }}
+                  style={{
+                    left: `${note.xPct ?? 88}%`,
+                    top: `${note.yPct ?? 12}%`,
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  title={note.content}
+                  className={`absolute z-10 w-7 h-7 rounded-full border-2 shadow-md flex items-center justify-center text-[11px] font-bold hover:scale-110 transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.pin || NOTE_COLOR_MAP.amber.pin}`}
+                >
+                  {idx + 1}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -999,6 +1168,8 @@ export default function App() {
   const [lookupReq, setLookupReq] = useState<LookupRequest | null>(null);
   const [lookupQuery, setLookupQuery] = useState('');
   const [lookupTab, setLookupTab] = useState<'word' | 'sentence'>('word');
+  const [highlightColor, setHighlightColor] = useState<NoteColor>('amber');
+  const [highlightSaving, setHighlightSaving] = useState(false);
   const [onlineTranslation, setOnlineTranslation] = useState<string | null>(null);
   const [onlineLoading, setOnlineLoading] = useState(false);
 
@@ -1576,10 +1747,75 @@ export default function App() {
       page: lookupReq.page,
       xPct: lookupReq.xPct ?? 86,
       yPct: lookupReq.yPct ?? 14,
-      color: 'sky',
+      color: highlightColor,
       content: parts.join('\n'),
     });
     setLookupReq(null);
+  };
+
+  const saveLookupHighlight = async () => {
+    if (!currentUser || !lookupReq?.highlightRect || !activeBook || !activeVolume) return;
+    const target = activeLookupText;
+    if (!target) return;
+    setHighlightSaving(true);
+    try {
+      const parts: string[] = [];
+      if (offlineLookup.exact) {
+        parts.push(`${offlineLookup.exact.zh} (${offlineLookup.exact.pinyin}): ${offlineLookup.exact.vi}`);
+      } else {
+        parts.push(target);
+        if (onlineTranslation) parts.push(`→ ${onlineTranslation}`);
+      }
+      const hlRect = lookupReq.highlightRect;
+      const contentWithMeta = `${parts.join(' ')}\n[hl:${hlRect.widthPct},${hlRect.heightPct}]`;
+      const nowIso = new Date().toISOString();
+      const noteId =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `hl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+      const savedNote: UserNote = {
+        id: noteId,
+        bookId: activeBook.id,
+        bookTitle: activeBook.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
+        volumeTitle: activeVolume.titleVi,
+        format: lookupReq.format,
+        page: lookupReq.page,
+        xPct: hlRect.leftPct,
+        yPct: hlRect.topPct,
+        color: highlightColor,
+        content: contentWithMeta,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const nextNotes = [savedNote, ...notes];
+      setNotes(nextNotes);
+      safeStorageSet(`${STORAGE_KEYS.NOTES_PREFIX}${currentUser.id}`, nextNotes);
+
+      if (supabase) {
+        await supabase.from('user_notes').upsert(
+          {
+            id: savedNote.id,
+            user_id: currentUser.id,
+            book_id: savedNote.bookId,
+            book_title: savedNote.bookTitle,
+            volume_title: savedNote.volumeTitle,
+            format: savedNote.format,
+            page: savedNote.page ?? null,
+            x_pct: savedNote.xPct ?? null,
+            y_pct: savedNote.yPct ?? null,
+            color: savedNote.color,
+            content: savedNote.content,
+            updated_at: savedNote.updatedAt,
+          },
+          { onConflict: 'id' }
+        );
+      }
+      setLookupReq(null);
+    } finally {
+      setHighlightSaving(false);
+    }
   };
 
   useEffect(() => {
@@ -1864,7 +2100,14 @@ export default function App() {
                       {note.format === 'pdf' ? `Trang ${note.page || 1}` : 'HTML'}
                     </span>
                   </div>
-                  <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">{note.content}</p>
+                  <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">
+                            {parseHighlightNote(note.content) && (
+                              <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-400/25 text-amber-800 dark:text-amber-200">
+                                Highlight
+                              </span>
+                            )}
+                            {stripHighlightMeta(note.content)}
+                          </p>
                   <div className={`pt-1 flex items-center justify-between text-[10px] border-t ${theme.borderSubtle} ${theme.textMuted}`}>
                     <span>{formatShortDate(note.updatedAt)}</span>
                     <div className="flex items-center gap-2">
@@ -2029,14 +2272,40 @@ export default function App() {
                       萌典 <ExternalLink className="w-3 h-3" />
                     </a>
                   </div>
-                  <button
-                    type="button"
-                    onClick={saveLookupToNote}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 touch-manipulation ${theme.accentBg}`}
-                  >
-                    <BookmarkPlus className="w-3.5 h-3.5" />
-                    Lưu vào Sổ tay
-                  </button>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {lookupReq.highlightRect && (
+                      <div className="flex items-center gap-1 mr-1">
+                        {(['amber', 'sky', 'emerald', 'rose'] as NoteColor[]).map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setHighlightColor(c)}
+                            aria-label={`Màu highlight ${NOTE_COLOR_MAP[c].label}`}
+                            className={`w-5 h-5 rounded-full border-2 transition touch-manipulation ${NOTE_COLOR_MAP[c].dot} ${
+                              highlightColor === c ? 'border-current scale-110' : 'border-transparent opacity-65'
+                            }`}
+                          />
+                        ))}
+                        <button
+                          type="button"
+                          disabled={highlightSaving}
+                          onClick={saveLookupHighlight}
+                          className="ml-1 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-white disabled:opacity-60 touch-manipulation"
+                        >
+                          <Highlighter className="w-3.5 h-3.5" />
+                          {highlightSaving ? 'Đang lưu...' : 'Tô highlight'}
+                        </button>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={saveLookupToNote}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${theme.accentBg}`}
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      Ghi chú
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -2087,8 +2356,15 @@ export default function App() {
                 rows={4}
                 autoFocus
                 placeholder="Nhập từ vựng, ngữ pháp hoặc ghi chú cá nhân của bạn..."
-                value={activeNoteDraft.content}
-                onChange={(e) => setActiveNoteDraft((d) => (d ? { ...d, content: e.target.value } : d))}
+                value={stripHighlightMeta(activeNoteDraft.content)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setActiveNoteDraft((d) => {
+                    if (!d) return d;
+                    const hl = parseHighlightNote(d.content);
+                    return { ...d, content: hl ? `${val}\n[hl:${hl.wPct},${hl.hPct}]` : val };
+                  });
+                }}
                 onKeyDown={(e) => {
                   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                     e.preventDefault();
@@ -2272,6 +2548,8 @@ export default function App() {
                     onAddNote={handleHtmlAddNote}
                     onOpenNote={handleHtmlOpenNote}
                     onLookupWord={handleLookupWord}
+                    activeHighlight={lookupReq?.format === 'html' ? (lookupReq.highlightRect || null) : null}
+                    activeHighlightColor={highlightColor}
                     onBlocked={showBlockedNotice}
                   />
                 </>
@@ -2340,6 +2618,9 @@ export default function App() {
                     }}
                     onOpenNote={(note) => setActiveNoteDraft({ ...note })}
                     onLookupWord={handleLookupWord}
+                    activeLookupPage={lookupReq?.format === 'pdf' ? lookupReq.page : undefined}
+                    activeHighlight={lookupReq?.format === 'pdf' ? (lookupReq.highlightRect || null) : null}
+                    activeHighlightColor={highlightColor}
                     onBlocked={showBlockedNotice}
                     onNumPages={setPdfNumPages}
                     onPageChange={(p) => {
