@@ -769,18 +769,15 @@ export default function App() {
     if (metaTheme) metaTheme.setAttribute('content', darkMode ? '#1A1918' : '#FAF8F4');
   }, [darkMode]);
 
-  const [users, setUsers] = useState<UserAccount[]>(() => safeStorageGet<UserAccount[]>(STORAGE_KEYS.USERS, []));
+  const [users] = useState<UserAccount[]>(() => safeStorageGet<UserAccount[]>(STORAGE_KEYS.USERS, []));
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
     isSupabaseConfigured ? null : safeStorageGet(STORAGE_KEYS.SESSION, null)
   );
   const [authChecking, setAuthChecking] = useState<boolean>(isSupabaseConfigured);
   const [authSubmitting, setAuthSubmitting] = useState(false);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
-  const [authName, setAuthName] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authError, setAuthError] = useState('');
-  const [authInfo, setAuthInfo] = useState('');
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -1350,56 +1347,26 @@ export default function App() {
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
-    setAuthInfo('');
     const em = authEmail.trim().toLowerCase();
-    if (!em || !authPassword || (authMode === 'register' && !authName.trim())) {
-      return setAuthError('Vui lòng nhập đầy đủ thông tin.');
-    }
-    if (authMode === 'register' && authPassword.length < 6) {
-      return setAuthError('Mật khẩu cần tối thiểu 6 ký tự.');
+    if (!em || !authPassword) {
+      return setAuthError('Vui lòng nhập đầy đủ email và mật khẩu.');
     }
 
     if (supabase) {
       setAuthSubmitting(true);
       try {
-        if (authMode === 'login') {
-          const { error } = await supabase.auth.signInWithPassword({ email: em, password: authPassword });
-          if (error) setAuthError(error.message === 'Invalid login credentials' ? 'Sai email hoặc mật khẩu.' : error.message);
-        } else {
-          const { data, error } = await supabase.auth.signUp({
-            email: em,
-            password: authPassword,
-            options: { data: { full_name: authName.trim() } },
-          });
-          if (error) {
-            setAuthError(error.message);
-          } else if (!data.session) {
-            setAuthInfo('Đăng ký thành công! Vui lòng kiểm tra hộp thư để xác nhận email rồi đăng nhập.');
-            setAuthMode('login');
-          }
-        }
+        const { error } = await supabase.auth.signInWithPassword({ email: em, password: authPassword });
+        if (error) setAuthError(error.message === 'Invalid login credentials' ? 'Sai email hoặc mật khẩu.' : error.message);
       } finally {
         setAuthSubmitting(false);
       }
       return;
     }
 
-    if (authMode === 'login') {
-      const found = users.find((u) => u.email.toLowerCase() === em && u.password === authPassword);
-      if (!found) return setAuthError('Sai email hoặc mật khẩu.');
-      setCurrentUser(found);
-      safeStorageSet(STORAGE_KEYS.SESSION, found);
-    } else {
-      if (users.some((u) => u.email.toLowerCase() === em)) {
-        return setAuthError('Email này đã được đăng ký.');
-      }
-      const nu: UserAccount = { id: `u-${Date.now()}`, name: authName.trim(), email: em, password: authPassword };
-      const next = [...users, nu];
-      setUsers(next);
-      safeStorageSet(STORAGE_KEYS.USERS, next);
-      setCurrentUser(nu);
-      safeStorageSet(STORAGE_KEYS.SESSION, nu);
-    }
+    const found = users.find((u) => u.email.toLowerCase() === em && u.password === authPassword);
+    if (!found) return setAuthError('Sai email hoặc mật khẩu.');
+    setCurrentUser(found);
+    safeStorageSet(STORAGE_KEYS.SESSION, found);
   };
 
   const handleLogout = async () => {
@@ -1466,26 +1433,17 @@ export default function App() {
             <div className={`mb-4 rounded-xl border px-3 py-2.5 text-[11px] leading-relaxed flex items-start gap-2 ${darkMode ? 'bg-amber-950/30 border-amber-800/50 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-900'}`}>
               <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
               <span>
-                <strong>Lưu ý bản quyền:</strong> Tài liệu chỉ dùng để học trực tuyến. Nghiêm cấm tải xuống, in ấn, chụp ảnh hoặc quay màn hình dưới mọi hình thức.
+                Vui lòng học trực tuyến, không tải xuống, chụp ảnh, quay màn hình. Xin cảm ơn!
               </span>
             </div>
             <form onSubmit={handleAuthSubmit} className="space-y-3">
-              {authMode === 'register' && (
-                <input type="text" placeholder="Họ và tên" value={authName} onChange={(e) => setAuthName(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
-              )}
               <input type="email" inputMode="email" autoCapitalize="none" placeholder="Email" value={authEmail} onChange={(e) => setAuthEmail(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
               <input type="password" placeholder="Mật khẩu" value={authPassword} onChange={(e) => setAuthPassword(e.target.value)} className={`w-full px-3 py-2.5 rounded-lg border text-base sm:text-sm ${theme.bgInput}`} />
               {authError && <p className="text-xs text-red-500">{authError}</p>}
-              {authInfo && <p className="text-xs text-emerald-600">{authInfo}</p>}
               <button type="submit" disabled={authSubmitting} className={`w-full py-2.5 rounded-lg text-sm font-medium touch-manipulation disabled:opacity-60 ${theme.accentBg}`}>
-                {authSubmitting ? 'Đang xử lý...' : authMode === 'login' ? 'Đăng nhập' : 'Đăng ký'}
+                {authSubmitting ? 'Đang xử lý...' : 'Đăng nhập'}
               </button>
             </form>
-            <div className="mt-4 flex flex-col gap-2">
-              <button type="button" onClick={() => { setAuthMode((m) => (m === 'login' ? 'register' : 'login')); setAuthError(''); setAuthInfo(''); }} className={`text-xs py-1 underline touch-manipulation ${theme.textMuted}`}>
-                {authMode === 'login' ? 'Chưa có tài khoản? Đăng ký mới' : 'Đã có tài khoản? Đăng nhập'}
-              </button>
-            </div>
           </div>
         </div>
       </>
