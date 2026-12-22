@@ -70,6 +70,7 @@ interface HighlightRect {
   topPct: number;
   widthPct: number;
   heightPct: number;
+  heightPx?: number;
 }
 
 interface LookupRequest {
@@ -100,15 +101,16 @@ const NOTE_COLOR_MAP: Record<NoteColor, { hex: string; label: string; dot: strin
   rose: { hex: '#E11D48', label: 'Hồng', dot: 'bg-rose-500', pin: 'bg-rose-600 text-white border-rose-200', badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30', hl: 'bg-rose-300/45 border-b-2 border-rose-500/80 hover:bg-rose-300/65' },
 };
 
-const HL_META_RE = /\n?\[hl:([0-9.]+),([0-9.]+)\]\s*$/;
+const HL_META_RE = /\n?\[hl:([0-9.]+),([0-9.]+)(px)?\]\s*$/;
 
-function parseHighlightNote(content: string): { cleanContent: string; wPct: number; hPct: number } | null {
+function parseHighlightNote(content: string): { cleanContent: string; wPct: number; hVal: number; hUnit: 'px' | '%' } | null {
   const m = content.match(HL_META_RE);
   if (!m) return null;
   const wPct = Number(m[1]);
-  const hPct = Number(m[2]);
-  if (!Number.isFinite(wPct) || !Number.isFinite(hPct) || wPct <= 0 || hPct <= 0) return null;
-  return { cleanContent: content.replace(HL_META_RE, '').trim(), wPct, hPct };
+  const hVal = Number(m[2]);
+  const hUnit: 'px' | '%' = m[3] === 'px' ? 'px' : '%';
+  if (!Number.isFinite(wPct) || !Number.isFinite(hVal) || wPct <= 0 || hVal <= 0) return null;
+  return { cleanContent: content.replace(HL_META_RE, '').trim(), wPct, hVal, hUnit };
 }
 
 function stripHighlightMeta(content: string): string {
@@ -528,7 +530,7 @@ function LazyPdfPage({
                 left: `${note.xPct ?? 10}%`,
                 top: `${note.yPct ?? 10}%`,
                 width: `${hl.wPct}%`,
-                height: `${hl.hPct}%`,
+                height: `${hl.hVal}${hl.hUnit}`,
               }}
               title={hl.cleanContent}
               className={`absolute z-10 rounded-[3px] cursor-pointer transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.hl || NOTE_COLOR_MAP.amber.hl}`}
@@ -810,8 +812,6 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
       :host {
         display: block;
         width: 100%;
-        background: #ffffff;
-        color: #1f2937;
         -webkit-text-size-adjust: 100%;
         -webkit-user-select: none !important;
         -moz-user-select: none !important;
@@ -822,8 +822,6 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
         position: relative;
         width: 100%;
         box-sizing: border-box;
-        padding: 12px;
-        overflow-wrap: break-word;
       }
       .dd-book-root > section,
       .dd-book-root > article,
@@ -833,11 +831,9 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
         content-visibility: auto;
         contain-intrinsic-size: auto 900px;
       }
-      img, svg, canvas, table {
+      img, svg, canvas {
         max-width: 100%;
         height: auto;
-      }
-      img, svg, canvas {
         -webkit-user-drag: none !important;
         pointer-events: none;
       }
@@ -1010,11 +1006,13 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
         range.setEnd(bestNode, wEnd);
         const wRect = range.getBoundingClientRect();
         if (wRect.width > 0 && wRect.height > 0) {
+          const unscaledHeightPx = Math.max(14, Math.min(64, Math.round(wRect.height / Math.max(0.1, scale))));
           highlightRect = {
-            leftPct: Number(Math.max(0, Math.min(98, ((wRect.left - rect.left) / rect.width) * 100)).toFixed(2)),
-            topPct: Number(Math.max(0, Math.min(99, ((wRect.top - rect.top) / rect.height) * 100)).toFixed(2)),
-            widthPct: Number(Math.max(0.8, Math.min(100, (wRect.width / rect.width) * 100)).toFixed(2)),
-            heightPct: Number(Math.max(0.2, Math.min(20, (wRect.height / rect.height) * 100)).toFixed(2)),
+            leftPct: Number(Math.max(0, Math.min(98, ((wRect.left - rect.left) / rect.width) * 100)).toFixed(3)),
+            topPct: Number(Math.max(0, Math.min(99.99, ((wRect.top - rect.top) / rect.height) * 100)).toFixed(4)),
+            widthPct: Number(Math.max(0.6, Math.min(100, (wRect.width / rect.width) * 100)).toFixed(3)),
+            heightPct: Number(((wRect.height / rect.height) * 100).toFixed(4)),
+            heightPx: unscaledHeightPx,
           };
         }
       } catch {}
@@ -1044,7 +1042,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   return (
     <div
       ref={outerBoxRef}
-      className="relative protected-content rounded-xl border bg-white overflow-x-auto ios-scroll"
+      className={`relative protected-content rounded-xl overflow-x-auto ios-scroll py-1 ${darkMode ? 'bg-[#262522]' : 'bg-[#F0ECE2]/60'}`}
       onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
     >
       {loading ? (
@@ -1065,7 +1063,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
             onClick={handleStageClick}
             className={`relative origin-top-left ${noteMode ? 'cursor-crosshair' : ''}`}
             style={{
-              width: naturalSize.width > 0 && scale !== 1 ? `${naturalSize.width}px` : '100%',
+              width: naturalSize.width > 0 ? `${naturalSize.width}px` : '100%',
               transform: scale === 1 ? 'none' : `scale(${scale})`,
               willChange: 'transform',
             }}
@@ -1077,7 +1075,8 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
                   left: `${activeHighlight.leftPct}%`,
                   top: `${activeHighlight.topPct}%`,
                   width: `${activeHighlight.widthPct}%`,
-                  height: `${activeHighlight.heightPct}%`,
+                  height: activeHighlight.heightPx ? `${activeHighlight.heightPx}px` : `${activeHighlight.heightPct}%`,
+                  maxHeight: '64px',
                 }}
                 className={`absolute z-[9] rounded-[3px] pointer-events-none transition-all ${NOTE_COLOR_MAP[activeHighlightColor]?.hl || NOTE_COLOR_MAP.amber.hl}`}
               />
@@ -1097,7 +1096,8 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
                       left: `${note.xPct ?? 10}%`,
                       top: `${note.yPct ?? 10}%`,
                       width: `${hl.wPct}%`,
-                      height: `${hl.hPct}%`,
+                      height: hl.hUnit === 'px' ? `${hl.hVal}px` : `${hl.hVal}%`,
+                      maxHeight: '48px',
                     }}
                     title={hl.cleanContent}
                     className={`absolute z-10 rounded-[3px] cursor-pointer transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.hl || NOTE_COLOR_MAP.amber.hl}`}
@@ -1767,7 +1767,8 @@ export default function App() {
         if (onlineTranslation) parts.push(`→ ${onlineTranslation}`);
       }
       const hlRect = lookupReq.highlightRect;
-      const contentWithMeta = `${parts.join(' ')}\n[hl:${hlRect.widthPct},${hlRect.heightPct}]`;
+      const hToken = hlRect.heightPx ? `${hlRect.heightPx}px` : `${hlRect.heightPct}`;
+      const contentWithMeta = `${parts.join(' ')}\n[hl:${hlRect.widthPct},${hToken}]`;
       const nowIso = new Date().toISOString();
       const noteId =
         typeof crypto !== 'undefined' && crypto.randomUUID
@@ -2362,7 +2363,8 @@ export default function App() {
                   setActiveNoteDraft((d) => {
                     if (!d) return d;
                     const hl = parseHighlightNote(d.content);
-                    return { ...d, content: hl ? `${val}\n[hl:${hl.wPct},${hl.hPct}]` : val };
+                    const hSuffix = hl?.hUnit === 'px' ? 'px' : '';
+                    return { ...d, content: hl ? `${val}\n[hl:${hl.wPct},${hl.hVal}${hSuffix}]` : val };
                   });
                 }}
                 onKeyDown={(e) => {
@@ -2507,7 +2509,7 @@ export default function App() {
             }}
             className={`flex-1 overflow-y-auto ios-scroll p-2.5 sm:p-6 protected-content transition ${privacyShield.active ? 'blur-xl select-none' : ''}`}
           >
-            <div className="max-w-4xl mx-auto space-y-3 sm:space-y-4">
+            <div className="max-w-5xl mx-auto space-y-3 sm:space-y-4">
               {viewFormat === 'html' && activeBook?.htmlPath ? (
                 <>
                   <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
