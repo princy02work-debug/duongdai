@@ -656,7 +656,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   darkMode: boolean;
   htmlNotes: UserNote[];
   noteMode: boolean;
-  scrollContainerRef: React.RefObject<HTMLDivElement | null>;
+  scrollContainerRef: React.RefObject<HTMLElement | null>;
   scrollTargetPct: number | null;
   scrollSignal: number;
   onAddNote: (xPct: number, yPct: number) => void;
