@@ -5,12 +5,15 @@ import {
   Sun, Moon, LogOut, User, Play, Pause, RotateCcw, RotateCw,
   Repeat, ChevronUp, ZoomIn, ZoomOut, ChevronLeft, X, BookMarked,
   Check, Volume2, SkipBack, SkipForward, ShieldAlert, EyeOff,
+  StickyNote, Trash2, Plus, MapPin, Edit3,
 } from 'lucide-react';
 import { loadCurriculum, BookItem } from './data/loadCurriculum';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 
 const CURRICULUM_DATA = loadCurriculum();
 const COPYRIGHT_WATERMARK = 'Vui lòng đọc trên web không sao lưu. Cảm ơn.';
+
+type NoteColor = 'amber' | 'sky' | 'emerald' | 'rose';
 
 interface UserAccount {
   id: string;
@@ -26,10 +29,46 @@ interface UserProgress {
   pdfPages: Record<string, number>;
 }
 
+interface UserNote {
+  id: string;
+  bookId: string;
+  bookTitle: string;
+  volumeTitle: string;
+  format: 'pdf' | 'html';
+  page?: number;
+  xPct?: number;
+  yPct?: number;
+  color: NoteColor;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface NoteDraft {
+  id?: string;
+  bookId: string;
+  bookTitle: string;
+  volumeTitle: string;
+  format: 'pdf' | 'html';
+  page?: number;
+  xPct?: number;
+  yPct?: number;
+  color: NoteColor;
+  content: string;
+}
+
+const NOTE_COLOR_MAP: Record<NoteColor, { hex: string; label: string; dot: string; pin: string; badge: string }> = {
+  amber: { hex: '#D97706', label: 'Vàng', dot: 'bg-amber-500', pin: 'bg-amber-500 text-white border-amber-200', badge: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30' },
+  sky: { hex: '#0284C7', label: 'Xanh dương', dot: 'bg-sky-500', pin: 'bg-sky-600 text-white border-sky-200', badge: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30' },
+  emerald: { hex: '#059669', label: 'Xanh lá', dot: 'bg-emerald-500', pin: 'bg-emerald-600 text-white border-emerald-200', badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30' },
+  rose: { hex: '#E11D48', label: 'Hồng', dot: 'bg-rose-500', pin: 'bg-rose-600 text-white border-rose-200', badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/30' },
+};
+
 const STORAGE_KEYS = {
   USERS: 'duongdai_users_v1',
   SESSION: 'duongdai_session_v1',
   PROGRESS_PREFIX: 'duongdai_progress_v2_',
+  NOTES_PREFIX: 'duongdai_notes_v1_',
   THEME: 'duongdai_theme_v1',
 };
 
@@ -55,6 +94,19 @@ function formatTime(seconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatShortDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString('vi-VN', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '';
+  }
+}
+
 function injectHtmlProtection(rawHtml: string, sourceUrl: string): string {
   const baseHref = sourceUrl.replace(/[^/]*$/, '');
   const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(rawHtml);
@@ -67,6 +119,7 @@ ${viewportMeta}
 <base href="${baseHref.replace(/"/g, '&quot;')}" />
 <style id="duongdai-protect-css">
   html, body {
+    position: relative;
     -webkit-text-size-adjust: 100%;
     -webkit-overflow-scrolling: touch;
     max-width: 100%;
@@ -77,12 +130,43 @@ ${viewportMeta}
     user-select: none !important;
     -webkit-touch-callout: none !important;
   }
+  body.dd-note-mode {
+    cursor: crosshair !important;
+  }
   img, svg, canvas, table {
     max-width: 100%;
   }
   img, svg, canvas {
     -webkit-user-drag: none !important;
     pointer-events: none;
+  }
+  #dd-note-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 9999;
+  }
+  .dd-note-pin {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    width: 26px;
+    height: 26px;
+    border-radius: 9999px;
+    border: 2px solid #ffffff;
+    color: #ffffff;
+    font-family: system-ui, sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+    cursor: pointer;
+    pointer-events: auto;
+    transition: transform 0.15s ease;
+  }
+  .dd-note-pin:hover {
+    transform: translate(-50%, -50%) scale(1.15);
   }
   @media print {
     body > * {
@@ -108,9 +192,77 @@ ${viewportMeta}
 </style>
 <script id="duongdai-protect-js">
   (function () {
+    var colorHex = { amber: '#D97706', sky: '#0284C7', emerald: '#059669', rose: '#E11D48' };
+    window.__ddNoteMode = false;
+
     function notifyBlocked(reason) {
       try { window.parent.postMessage({ type: 'DUONGDAI_BLOCKED_ACTION', reason: reason || 'general' }, '*'); } catch (e) {}
     }
+
+    function ensureLayer() {
+      var layer = document.getElementById('dd-note-layer');
+      if (!layer && document.body) {
+        layer = document.createElement('div');
+        layer.id = 'dd-note-layer';
+        document.body.appendChild(layer);
+      }
+      return layer;
+    }
+
+    function renderPins(notes) {
+      var layer = ensureLayer();
+      if (!layer) return;
+      layer.innerHTML = '';
+      if (!Array.isArray(notes)) return;
+      notes.forEach(function (n, idx) {
+        if (typeof n.xPct !== 'number' || typeof n.yPct !== 'number') return;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'dd-note-pin';
+        btn.style.left = n.xPct + '%';
+        btn.style.top = n.yPct + '%';
+        btn.style.background = colorHex[n.color] || '#D97706';
+        btn.textContent = String(idx + 1);
+        btn.title = (n.content || '').slice(0, 80);
+        btn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          try { window.parent.postMessage({ type: 'DUONGDAI_HTML_OPEN_NOTE', noteId: n.id }, '*'); } catch (e) {}
+        });
+        layer.appendChild(btn);
+      });
+    }
+
+    window.addEventListener('message', function (ev) {
+      var d = ev.data || {};
+      if (d.type === 'DUONGDAI_SYNC_NOTES') {
+        window.__ddNoteMode = Boolean(d.noteMode);
+        if (document.body) {
+          document.body.classList.toggle('dd-note-mode', window.__ddNoteMode);
+        }
+        renderPins(d.notes || []);
+      } else if (d.type === 'DUONGDAI_SCROLL_TO_PCT' && typeof d.yPct === 'number') {
+        var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+        var targetY = Math.max(0, (d.yPct / 100) * docH - window.innerHeight * 0.35);
+        window.scrollTo({ top: targetY, behavior: 'smooth' });
+      }
+    });
+
+    document.addEventListener('click', function (e) {
+      if (!window.__ddNoteMode) return;
+      var t = e.target;
+      if (t && t.classList && t.classList.contains('dd-note-pin')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var docW = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 1, 1);
+      var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 1, 1);
+      var xPct = Math.max(3, Math.min(97, (e.pageX / docW) * 100));
+      var yPct = Math.max(1, Math.min(99, (e.pageY / docH) * 100));
+      try {
+        window.parent.postMessage({ type: 'DUONGDAI_HTML_ADD_NOTE', xPct: Number(xPct.toFixed(2)), yPct: Number(yPct.toFixed(2)) }, '*');
+      } catch (err) {}
+    }, true);
+
     window.print = function () { notifyBlocked('print'); };
     document.addEventListener('contextmenu', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
     document.addEventListener('copy', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
@@ -189,6 +341,10 @@ function LazyPdfPage({
   estHeight,
   isCompact,
   darkMode,
+  pageNotes,
+  noteMode,
+  onAddNoteAt,
+  onOpenNote,
   onVisible,
   onBlocked,
 }: {
@@ -199,6 +355,10 @@ function LazyPdfPage({
   estHeight: number;
   isCompact: boolean;
   darkMode: boolean;
+  pageNotes: UserNote[];
+  noteMode: boolean;
+  onAddNoteAt: (page: number, xPct: number, yPct: number) => void;
+  onOpenNote: (note: UserNote) => void;
   onVisible: (p: number) => void;
   onBlocked: (reason?: string) => void;
 }) {
@@ -273,12 +433,22 @@ function LazyPdfPage({
     };
   }, [shouldRender, pdfDoc, pageNumber, renderScale, isCompact]);
 
+  const handlePageClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!noteMode) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const xPct = Math.max(3, Math.min(97, ((e.clientX - rect.left) / rect.width) * 100));
+    const yPct = Math.max(3, Math.min(97, ((e.clientY - rect.top) / rect.height) * 100));
+    onAddNoteAt(pageNumber, Number(xPct.toFixed(2)), Number(yPct.toFixed(2)));
+  };
+
   return (
     <div
       ref={containerRef}
       id={`pdf-page-${pageNumber}`}
       style={{ minHeight: `${estHeight}px`, minWidth: `${estWidth}px` }}
-      className="flex flex-col items-center justify-center relative"
+      className={`flex flex-col items-center justify-center relative ${noteMode ? 'cursor-crosshair' : ''}`}
+      onClick={handlePageClick}
       onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
       onDragStart={(e) => e.preventDefault()}
     >
@@ -299,6 +469,27 @@ function LazyPdfPage({
           Trang {pageNumber}
         </div>
       )}
+
+      {/* Ghim ghi chú trực tiếp trên trang PDF */}
+      {pageNotes.map((note, idx) => (
+        <button
+          key={note.id}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenNote(note);
+          }}
+          style={{
+            left: `${note.xPct ?? 88}%`,
+            top: `${note.yPct ?? 12}%`,
+            transform: 'translate(-50%, -50%)',
+          }}
+          title={note.content}
+          className={`absolute z-10 w-7 h-7 rounded-full border-2 shadow-md flex items-center justify-center text-[11px] font-bold hover:scale-110 transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.pin || NOTE_COLOR_MAP.amber.pin}`}
+        >
+          {idx + 1}
+        </button>
+      ))}
     </div>
   );
 }
@@ -311,6 +502,10 @@ function StaticPdfViewer({
   jumpToPage,
   jumpSignal,
   darkMode,
+  bookNotes,
+  noteMode,
+  onAddNoteAt,
+  onOpenNote,
   onBlocked,
 }: {
   pdfPath: string;
@@ -320,6 +515,10 @@ function StaticPdfViewer({
   jumpToPage: number;
   jumpSignal: number;
   darkMode: boolean;
+  bookNotes: UserNote[];
+  noteMode: boolean;
+  onAddNoteAt: (page: number, xPct: number, yPct: number) => void;
+  onOpenNote: (note: UserNote) => void;
   onBlocked: (reason?: string) => void;
 }) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
@@ -412,20 +611,28 @@ function StaticPdfViewer({
       onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
     >
       {loading && <div className="py-12 text-xs opacity-75">Đang tải tài liệu PDF...</div>}
-      {!loading && pdfDoc && Array.from({ length: numPages }, (_, idx) => (
-        <LazyPdfPage
-          key={`${pdfPath}-${idx + 1}`}
-          pdfDoc={pdfDoc}
-          pageNumber={idx + 1}
-          renderScale={renderScale}
-          estWidth={scaledW}
-          estHeight={scaledH}
-          isCompact={isCompact}
-          darkMode={darkMode}
-          onVisible={onPageChange}
-          onBlocked={onBlocked}
-        />
-      ))}
+      {!loading && pdfDoc && Array.from({ length: numPages }, (_, idx) => {
+        const pNum = idx + 1;
+        const pNotes = bookNotes.filter((n) => (n.page || 1) === pNum);
+        return (
+          <LazyPdfPage
+            key={`${pdfPath}-${pNum}`}
+            pdfDoc={pdfDoc}
+            pageNumber={pNum}
+            renderScale={renderScale}
+            estWidth={scaledW}
+            estHeight={scaledH}
+            isCompact={isCompact}
+            darkMode={darkMode}
+            pageNotes={pNotes}
+            noteMode={noteMode}
+            onAddNoteAt={onAddNoteAt}
+            onOpenNote={onOpenNote}
+            onVisible={onPageChange}
+            onBlocked={onBlocked}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -436,6 +643,10 @@ function ProtectedHtmlViewer({
   iframeRef,
   onLoad,
   darkMode,
+  htmlNotes,
+  noteMode,
+  scrollTargetPct,
+  scrollSignal,
   onBlocked,
 }: {
   htmlPath: string;
@@ -443,6 +654,10 @@ function ProtectedHtmlViewer({
   iframeRef: React.RefObject<HTMLIFrameElement>;
   onLoad: () => void;
   darkMode: boolean;
+  htmlNotes: UserNote[];
+  noteMode: boolean;
+  scrollTargetPct: number | null;
+  scrollSignal: number;
   onBlocked: (reason?: string) => void;
 }) {
   const [srcDoc, setSrcDoc] = useState<string>('');
@@ -474,6 +689,42 @@ function ProtectedHtmlViewer({
     return () => { cancelled = true; };
   }, [htmlPath]);
 
+  const syncPinsToIframe = useCallback(() => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: 'DUONGDAI_SYNC_NOTES',
+          noteMode,
+          notes: htmlNotes.map((n) => ({
+            id: n.id,
+            xPct: n.xPct,
+            yPct: n.yPct,
+            color: n.color,
+            content: n.content,
+          })),
+        },
+        '*'
+      );
+    } catch {}
+  }, [iframeRef, htmlNotes, noteMode]);
+
+  useEffect(() => {
+    if (!loading) syncPinsToIframe();
+  }, [loading, syncPinsToIframe]);
+
+  useEffect(() => {
+    if (scrollSignal === 0 || scrollTargetPct === null || loading) return;
+    const t = window.setTimeout(() => {
+      try {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'DUONGDAI_SCROLL_TO_PCT', yPct: scrollTargetPct },
+          '*'
+        );
+      } catch {}
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [scrollTargetPct, scrollSignal, loading, iframeRef]);
+
   if (errorMsg) {
     return (
       <div className={`p-6 sm:p-8 rounded-xl border text-center text-sm space-y-2 ${darkMode ? 'bg-[#252422] border-[#353330]' : 'bg-white border-[#E6DFD3]'}`}>
@@ -495,7 +746,10 @@ function ProtectedHtmlViewer({
         <div className="ios-scroll overflow-auto h-[64dvh] sm:h-[74dvh] w-full">
           <iframe
             ref={iframeRef}
-            onLoad={onLoad}
+            onLoad={() => {
+              onLoad();
+              syncPinsToIframe();
+            }}
             title={title}
             srcDoc={srcDoc}
             sandbox="allow-scripts allow-same-origin"
@@ -530,13 +784,21 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<'toc' | 'notes'>('toc');
   const [searchQuery, setSearchQuery] = useState('');
+  const [noteSearch, setNoteSearch] = useState('');
+  const [noteFilterBook, setNoteFilterBook] = useState<'ALL' | 'CURRENT'>('ALL');
   const [expandedVolumes, setExpandedVolumes] = useState<Record<string, boolean>>({ 'quyen-1': true });
 
   const allBooks = useMemo(() => CURRICULUM_DATA.flatMap((v) => v.books), []);
   const [progress, setProgress] = useState<UserProgress>({
     completedIds: [], lastBookId: allBooks[0]?.id || null, lastViewFormat: 'html', pdfPages: {},
   });
+  const [notes, setNotes] = useState<UserNote[]>([]);
+  const [noteMode, setNoteMode] = useState(false);
+  const [activeNoteDraft, setActiveNoteDraft] = useState<NoteDraft | null>(null);
+  const [noteSaving, setNoteSaving] = useState(false);
+
   const [activeBookId, setActiveBookId] = useState<string>(allBooks[0]?.id || '');
   const [viewFormat, setViewFormat] = useState<'html' | 'pdf'>('html');
   const [pdfZoom, setPdfZoom] = useState(100);
@@ -544,6 +806,8 @@ export default function App() {
   const [pdfNumPages, setPdfNumPages] = useState(1);
   const [jumpTarget, setJumpTarget] = useState(1);
   const [jumpSignal, setJumpSignal] = useState(0);
+  const [htmlScrollPct, setHtmlScrollPct] = useState<number | null>(null);
+  const [htmlScrollSignal, setHtmlScrollSignal] = useState(0);
   const [pageInput, setPageInput] = useState('1');
   const [protectionToast, setProtectionToast] = useState('');
   const [privacyShield, setPrivacyShield] = useState<{ active: boolean; message: string }>({
@@ -571,6 +835,9 @@ export default function App() {
   );
   const [audioError, setAudioError] = useState('');
 
+  const activeBook = useMemo(() => allBooks.find((b) => b.id === activeBookId) || allBooks[0], [allBooks, activeBookId]);
+  const activeVolume = useMemo(() => CURRICULUM_DATA.find((v) => v.id === activeBook?.volumeId) || CURRICULUM_DATA[0], [activeBook]);
+
   const showBlockedNotice = useCallback((reason: string = 'general') => {
     const msg =
       reason === 'screenshot'
@@ -595,7 +862,13 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setProtectionToast(''), 3600);
   }, []);
 
-  // Global anti-screenshot, anti-print, anti-save, anti-devtools & privacy curtain
+  // Refs to access latest book/notes inside iframe postMessage listener
+  const latestStateRef = useRef({ activeBook, activeVolume, notes });
+  useEffect(() => {
+    latestStateRef.current = { activeBook, activeVolume, notes };
+  }, [activeBook, activeVolume, notes]);
+
+  // Global anti-screenshot, anti-print, anti-save, anti-devtools & iframe note messages
   useEffect(() => {
     const originalPrint = window.print;
     window.print = () => {
@@ -658,8 +931,28 @@ export default function App() {
     };
 
     const onMessage = (e: MessageEvent) => {
-      if (e.data && e.data.type === 'DUONGDAI_BLOCKED_ACTION') {
-        showBlockedNotice(e.data.reason || 'general');
+      const d = e.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'DUONGDAI_BLOCKED_ACTION') {
+        showBlockedNotice(d.reason || 'general');
+      } else if (d.type === 'DUONGDAI_HTML_ADD_NOTE') {
+        const { activeBook: b, activeVolume: v } = latestStateRef.current;
+        if (!b || !v) return;
+        setActiveNoteDraft({
+          bookId: b.id,
+          bookTitle: b.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
+          volumeTitle: v.titleVi,
+          format: 'html',
+          xPct: d.xPct,
+          yPct: d.yPct,
+          color: 'amber',
+          content: '',
+        });
+      } else if (d.type === 'DUONGDAI_HTML_OPEN_NOTE') {
+        const found = latestStateRef.current.notes.find((n) => n.id === d.noteId);
+        if (found) {
+          setActiveNoteDraft({ ...found });
+        }
       }
     };
 
@@ -713,8 +1006,6 @@ export default function App() {
     };
   }, []);
 
-  const activeBook = useMemo(() => allBooks.find((b) => b.id === activeBookId) || allBooks[0], [allBooks, activeBookId]);
-  const activeVolume = useMemo(() => CURRICULUM_DATA.find((v) => v.id === activeBook?.volumeId) || CURRICULUM_DATA[0], [activeBook]);
   const audioGroups = useMemo(() => {
     const groups: string[] = [];
     for (const t of activeBook?.audioTracks || []) {
@@ -728,12 +1019,15 @@ export default function App() {
   }, [activeBook, selectedAudioGroup]);
   const currentTrack = visibleTracks[trackIndex] || visibleTracks[0] || null;
 
-  // Load user progress from Supabase (or localStorage fallback)
+  // Load user progress & private notes from Supabase (or per-user localStorage fallback)
   useEffect(() => {
-    if (!currentUser) return;
+    if (!currentUser) {
+      setNotes([]);
+      return;
+    }
     let cancelled = false;
 
-    const applySaved = (saved: UserProgress) => {
+    const applySavedProgress = (saved: UserProgress) => {
       if (cancelled) return;
       setProgress(saved);
       if (saved.lastBookId && allBooks.some((b) => b.id === saved.lastBookId)) {
@@ -746,12 +1040,14 @@ export default function App() {
       }
     };
 
-    const localFallback = safeStorageGet<UserProgress>(STORAGE_KEYS.PROGRESS_PREFIX + currentUser.id, {
+    const localProgress = safeStorageGet<UserProgress>(STORAGE_KEYS.PROGRESS_PREFIX + currentUser.id, {
       completedIds: [], lastBookId: allBooks[0]?.id || null, lastViewFormat: 'html', pdfPages: {},
     });
+    const localNotes = safeStorageGet<UserNote[]>(STORAGE_KEYS.NOTES_PREFIX + currentUser.id, []);
 
     if (!supabase) {
-      applySaved(localFallback);
+      applySavedProgress(localProgress);
+      setNotes(localNotes);
       return;
     }
 
@@ -770,9 +1066,38 @@ export default function App() {
             pdfPages: (data.pdf_pages && typeof data.pdf_pages === 'object') ? data.pdf_pages : {},
           };
           safeStorageSet(STORAGE_KEYS.PROGRESS_PREFIX + currentUser.id, remote);
-          applySaved(remote);
+          applySavedProgress(remote);
         } else {
-          applySaved(localFallback);
+          applySavedProgress(localProgress);
+        }
+      });
+
+    supabase
+      .from('user_notes')
+      .select('id, book_id, book_title, volume_title, format, page, x_pct, y_pct, color, content, created_at, updated_at')
+      .eq('user_id', currentUser.id)
+      .order('updated_at', { ascending: false })
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (!error && Array.isArray(data)) {
+          const mapped: UserNote[] = data.map((row: any) => ({
+            id: row.id,
+            bookId: row.book_id,
+            bookTitle: row.book_title,
+            volumeTitle: row.volume_title,
+            format: row.format === 'pdf' ? 'pdf' : 'html',
+            page: typeof row.page === 'number' ? row.page : undefined,
+            xPct: typeof row.x_pct === 'number' ? row.x_pct : undefined,
+            yPct: typeof row.y_pct === 'number' ? row.y_pct : undefined,
+            color: (row.color in NOTE_COLOR_MAP ? row.color : 'amber') as NoteColor,
+            content: row.content || '',
+            createdAt: row.created_at || new Date().toISOString(),
+            updatedAt: row.updated_at || new Date().toISOString(),
+          }));
+          safeStorageSet(STORAGE_KEYS.NOTES_PREFIX + currentUser.id, mapped);
+          setNotes(mapped);
+        } else {
+          setNotes(localNotes);
         }
       });
 
@@ -808,6 +1133,109 @@ export default function App() {
       return next;
     });
   }, [currentUser]);
+
+  const saveNoteDraft = async () => {
+    if (!currentUser || !activeNoteDraft) return;
+    const trimmed = activeNoteDraft.content.trim();
+    if (!trimmed) return;
+
+    setNoteSaving(true);
+    const now = new Date().toISOString();
+    const existing = activeNoteDraft.id ? notes.find((n) => n.id === activeNoteDraft.id) : undefined;
+    const savedNote: UserNote = {
+      id: existing?.id || `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      bookId: activeNoteDraft.bookId,
+      bookTitle: activeNoteDraft.bookTitle,
+      volumeTitle: activeNoteDraft.volumeTitle,
+      format: activeNoteDraft.format,
+      page: activeNoteDraft.page,
+      xPct: activeNoteDraft.xPct,
+      yPct: activeNoteDraft.yPct,
+      color: activeNoteDraft.color,
+      content: trimmed,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const nextNotes = [savedNote, ...notes.filter((n) => n.id !== savedNote.id)];
+    setNotes(nextNotes);
+    safeStorageSet(STORAGE_KEYS.NOTES_PREFIX + currentUser.id, nextNotes);
+
+    if (supabase) {
+      await supabase.from('user_notes').upsert(
+        {
+          id: savedNote.id,
+          user_id: currentUser.id,
+          book_id: savedNote.bookId,
+          book_title: savedNote.bookTitle,
+          volume_title: savedNote.volumeTitle,
+          format: savedNote.format,
+          page: savedNote.page ?? null,
+          x_pct: savedNote.xPct ?? null,
+          y_pct: savedNote.yPct ?? null,
+          color: savedNote.color,
+          content: savedNote.content,
+          created_at: savedNote.createdAt,
+          updated_at: savedNote.updatedAt,
+        },
+        { onConflict: 'id' }
+      );
+    }
+
+    setNoteSaving(false);
+    setActiveNoteDraft(null);
+  };
+
+  const deleteNoteById = async (noteId: string) => {
+    if (!currentUser) return;
+    const nextNotes = notes.filter((n) => n.id !== noteId);
+    setNotes(nextNotes);
+    safeStorageSet(STORAGE_KEYS.NOTES_PREFIX + currentUser.id, nextNotes);
+    if (activeNoteDraft?.id === noteId) setActiveNoteDraft(null);
+
+    if (supabase) {
+      await supabase.from('user_notes').delete().eq('id', noteId).eq('user_id', currentUser.id);
+    }
+  };
+
+  const jumpToNoteLocation = (note: UserNote) => {
+    const targetBook = allBooks.find((b) => b.id === note.bookId);
+    if (targetBook) {
+      setActiveBookId(targetBook.id);
+      const targetFmt: 'html' | 'pdf' =
+        note.format === 'pdf' && targetBook.pdfPath
+          ? 'pdf'
+          : targetBook.htmlPath
+          ? 'html'
+          : 'pdf';
+      setViewFormat(targetFmt);
+      if (targetFmt === 'pdf' && note.page) {
+        setPdfPage(note.page);
+        setPageInput(String(note.page));
+        setJumpTarget(note.page);
+        window.setTimeout(() => setJumpSignal((s) => s + 1), 220);
+      } else if (targetFmt === 'html' && typeof note.yPct === 'number') {
+        setHtmlScrollPct(note.yPct);
+        window.setTimeout(() => setHtmlScrollSignal((s) => s + 1), 220);
+      }
+      setMobileDrawerOpen(false);
+    }
+  };
+
+  const openQuickNote = () => {
+    if (!activeBook || !activeVolume) return;
+    setActiveNoteDraft({
+      bookId: activeBook.id,
+      bookTitle: activeBook.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
+      volumeTitle: activeVolume.titleVi,
+      format: viewFormat,
+      page: viewFormat === 'pdf' ? pdfPage : undefined,
+      xPct: 86,
+      yPct: 12,
+      color: 'amber',
+      content: '',
+    });
+  };
 
   useEffect(() => {
     zoomRef.current = pdfZoom;
@@ -976,6 +1404,9 @@ export default function App() {
 
   const handleLogout = async () => {
     setPrivacyShield({ active: false, message: '' });
+    setActiveNoteDraft(null);
+    setNoteMode(false);
+    setNotes([]);
     if (supabase) {
       await supabase.auth.signOut();
     } else {
@@ -1067,53 +1498,148 @@ export default function App() {
     : CURRICULUM_DATA;
   const totalPct = allBooks.length ? Math.round((progress.completedIds.length / allBooks.length) * 100) : 0;
 
+  const currentBookPdfNotes = notes.filter((n) => n.bookId === activeBook?.id && n.format === 'pdf');
+  const currentBookHtmlNotes = notes.filter((n) => n.bookId === activeBook?.id && n.format === 'html');
+  const filteredNotebook = notes.filter((n) => {
+    if (noteFilterBook === 'CURRENT' && n.bookId !== activeBook?.id) return false;
+    const q = noteSearch.trim().toLowerCase();
+    if (!q) return true;
+    return [n.content, n.bookTitle, n.volumeTitle, n.page ? `trang ${n.page}` : 'html']
+      .join(' ')
+      .toLowerCase()
+      .includes(q);
+  });
+
   const renderSidebar = () => (
     <div className="flex flex-col h-full safe-top safe-bottom">
-      <div className={`px-4 py-3.5 border-b flex items-center justify-between ${theme.borderSubtle}`}>
+      <div className={`px-4 py-3 border-b flex items-center justify-between ${theme.borderSubtle}`}>
         <div className="flex items-center gap-2"><BookMarked className={`w-5 h-5 ${theme.accentText}`} /><span className="text-sm font-semibold">Giáo trình Đương Đại</span></div>
         <button type="button" onClick={() => setMobileDrawerOpen(false)} className="lg:hidden p-2 -mr-1 touch-manipulation" aria-label="Đóng mục lục"><X className="w-5 h-5" /></button>
       </div>
-      <div className={`p-3 border-b space-y-2.5 ${theme.borderSubtle}`}>
-        <div className="relative">
-          <Search className={`w-4 h-4 absolute left-2.5 top-2.5 sm:top-2 ${theme.textMuted}`} />
-          <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Tìm quyển, SGK, SBT..." className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-base sm:text-xs ${theme.bgInput}`} />
+
+      {/* Chuyển đổi giữa Mục lục sách & Sổ tay ghi chú */}
+      <div className={`px-3 pt-2.5 pb-2 border-b ${theme.borderSubtle}`}>
+        <div className={`grid grid-cols-2 p-0.5 rounded-lg border text-xs ${theme.bgMain}`}>
+          <button
+            type="button"
+            onClick={() => setSidebarTab('toc')}
+            className={`py-1.5 rounded-md font-medium touch-manipulation ${sidebarTab === 'toc' ? theme.bgSurface + ' shadow-sm' : theme.textMuted}`}
+          >
+            Mục lục
+          </button>
+          <button
+            type="button"
+            onClick={() => setSidebarTab('notes')}
+            className={`py-1.5 rounded-md font-medium inline-flex items-center justify-center gap-1 touch-manipulation ${sidebarTab === 'notes' ? theme.bgSurface + ' shadow-sm' : theme.textMuted}`}
+          >
+            <StickyNote className="w-3.5 h-3.5" />
+            <span>Sổ tay ({notes.length})</span>
+          </button>
         </div>
-        <div className="text-[11px] flex justify-between"><span className={theme.textMuted}>Tiến độ</span><span>{progress.completedIds.length}/{allBooks.length} ({totalPct}%)</span></div>
-        <div className="h-1.5 rounded-full bg-current/10 overflow-hidden"><div className="h-full bg-[#2B5B84]" style={{ width: `${totalPct}%` }} /></div>
       </div>
-      <div className="flex-1 overflow-y-auto ios-scroll p-2 space-y-1">
-        {filteredVolumes.map((vol) => {
-          const open = Boolean(normalizedQ || expandedVolumes[vol.id]);
-          return (
-            <div key={vol.id}>
-              <button type="button" onClick={() => setExpandedVolumes((p) => ({ ...p, [vol.id]: !p[vol.id] }))} className={`w-full flex items-center justify-between px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold touch-manipulation ${theme.bgSurfaceHover}`}>
-                <span className="flex items-center gap-1">{open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}{vol.titleVi} ({vol.cefr})</span>
-                <span className={theme.textMuted}>{vol.books.filter((b) => progress.completedIds.includes(b.id)).length}/{vol.books.length}</span>
-              </button>
-              {open && (
-                <div className="ml-3 pl-2 border-l border-current/15 mt-0.5 space-y-0.5">
-                  {vol.books.map((book) => {
-                    const done = progress.completedIds.includes(book.id);
-                    return (
-                      <button key={book.id} type="button" onClick={() => selectBook(book)} className={`w-full text-left px-2.5 py-2 sm:py-1.5 rounded-lg flex items-start gap-2 text-xs touch-manipulation ${book.id === activeBook?.id ? theme.bgActive : theme.bgSurfaceHover}`}>
-                        {done ? <CheckCircle2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0 mt-0.5" /> : <Circle className={`w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 mt-0.5 ${theme.textMuted}`} />}
-                        <div className="min-w-0">
-                          <div className="truncate font-medium">{book.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập'}</div>
-                          {book.audioTracks.length > 0 && (
-                            <div className="flex gap-1 mt-0.5">
-                              <span className={`text-[10px] inline-flex items-center gap-0.5 ${theme.textMuted}`}><Headphones className="w-2.5 h-2.5" />{book.audioTracks.length}</span>
-                            </div>
-                          )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+
+      {sidebarTab === 'toc' ? (
+        <>
+          <div className={`p-3 border-b space-y-2.5 ${theme.borderSubtle}`}>
+            <div className="relative">
+              <Search className={`w-4 h-4 absolute left-2.5 top-2.5 sm:top-2 ${theme.textMuted}`} />
+              <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Tìm quyển, SGK, SBT..." className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-base sm:text-xs ${theme.bgInput}`} />
             </div>
-          );
-        })}
-      </div>
+            <div className="text-[11px] flex justify-between"><span className={theme.textMuted}>Tiến độ</span><span>{progress.completedIds.length}/{allBooks.length} ({totalPct}%)</span></div>
+            <div className="h-1.5 rounded-full bg-current/10 overflow-hidden"><div className="h-full bg-[#2B5B84]" style={{ width: `${totalPct}%` }} /></div>
+          </div>
+          <div className="flex-1 overflow-y-auto ios-scroll p-2 space-y-1">
+            {filteredVolumes.map((vol) => {
+              const open = Boolean(normalizedQ || expandedVolumes[vol.id]);
+              return (
+                <div key={vol.id}>
+                  <button type="button" onClick={() => setExpandedVolumes((p) => ({ ...p, [vol.id]: !p[vol.id] }))} className={`w-full flex items-center justify-between px-2.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold touch-manipulation ${theme.bgSurfaceHover}`}>
+                    <span className="flex items-center gap-1">{open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}{vol.titleVi} ({vol.cefr})</span>
+                    <span className={theme.textMuted}>{vol.books.filter((b) => progress.completedIds.includes(b.id)).length}/{vol.books.length}</span>
+                  </button>
+                  {open && (
+                    <div className="ml-3 pl-2 border-l border-current/15 mt-0.5 space-y-0.5">
+                      {vol.books.map((book) => {
+                        const done = progress.completedIds.includes(book.id);
+                        return (
+                          <button key={book.id} type="button" onClick={() => selectBook(book)} className={`w-full text-left px-2.5 py-2 sm:py-1.5 rounded-lg flex items-start gap-2 text-xs touch-manipulation ${book.id === activeBook?.id ? theme.bgActive : theme.bgSurfaceHover}`}>
+                            {done ? <CheckCircle2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0 mt-0.5" /> : <Circle className={`w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 mt-0.5 ${theme.textMuted}`} />}
+                            <div className="min-w-0">
+                              <div className="truncate font-medium">{book.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập'}</div>
+                              {book.audioTracks.length > 0 && (
+                                <div className="flex gap-1 mt-0.5">
+                                  <span className={`text-[10px] inline-flex items-center gap-0.5 ${theme.textMuted}`}><Headphones className="w-2.5 h-2.5" />{book.audioTracks.length}</span>
+                                </div>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      ) : (
+        <>
+          <div className={`p-3 border-b space-y-2 ${theme.borderSubtle}`}>
+            <div className="relative">
+              <Search className={`w-4 h-4 absolute left-2.5 top-2.5 sm:top-2 ${theme.textMuted}`} />
+              <input type="text" value={noteSearch} onChange={(e) => setNoteSearch(e.target.value)} placeholder="Tìm ghi chú đã lưu..." className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-base sm:text-xs ${theme.bgInput}`} />
+            </div>
+            <div className="flex items-center justify-between gap-1.5 text-[11px]">
+              <div className="flex gap-1">
+                <button type="button" onClick={() => setNoteFilterBook('ALL')} className={`px-2 py-1 rounded border touch-manipulation ${noteFilterBook === 'ALL' ? theme.accentSoft : theme.bgSurface}`}>Tất cả</button>
+                <button type="button" onClick={() => setNoteFilterBook('CURRENT')} className={`px-2 py-1 rounded border touch-manipulation ${noteFilterBook === 'CURRENT' ? theme.accentSoft : theme.bgSurface}`}>Sách này</button>
+              </div>
+              <button type="button" onClick={openQuickNote} className={`px-2 py-1 rounded inline-flex items-center gap-1 font-medium touch-manipulation ${theme.accentBg}`}>
+                <Plus className="w-3 h-3" />Thêm
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 overflow-y-auto ios-scroll p-2.5 space-y-2">
+            {filteredNotebook.length === 0 ? (
+              <div className={`text-center py-8 px-3 text-xs space-y-2 ${theme.textMuted}`}>
+                <StickyNote className="w-6 h-6 mx-auto opacity-40" />
+                <p>Chưa có ghi chú nào.</p>
+                <p className="text-[11px]">Bật nút <strong>Ghi chú</strong> trên thanh đọc rồi chạm vào vị trí bất kỳ trên trang PDF/HTML để ghim ghi chú riêng của bạn.</p>
+              </div>
+            ) : (
+              filteredNotebook.map((note) => (
+                <div key={note.id} className={`rounded-xl border p-2.5 space-y-1.5 text-xs ${theme.bgSurface}`}>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${NOTE_COLOR_MAP[note.color]?.dot || 'bg-amber-500'}`} />
+                      <span className="font-semibold truncate">{note.volumeTitle} · {note.bookTitle === 'Sách giáo khoa' ? 'SGK' : 'SBT'}</span>
+                    </div>
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded border shrink-0 ${NOTE_COLOR_MAP[note.color]?.badge || NOTE_COLOR_MAP.amber.badge}`}>
+                      {note.format === 'pdf' ? `Trang ${note.page || 1}` : 'HTML'}
+                    </span>
+                  </div>
+                  <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">{note.content}</p>
+                  <div className={`pt-1 flex items-center justify-between text-[10px] border-t ${theme.borderSubtle} ${theme.textMuted}`}>
+                    <span>{formatShortDate(note.updatedAt)}</span>
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => jumpToNoteLocation(note)} className={`inline-flex items-center gap-0.5 font-medium hover:underline touch-manipulation ${theme.accentText}`}>
+                        <MapPin className="w-3 h-3" />Tới chỗ này
+                      </button>
+                      <button type="button" onClick={() => setActiveNoteDraft({ ...note })} className="hover:opacity-100 opacity-75 touch-manipulation" title="Sửa">
+                        <Edit3 className="w-3 h-3" />
+                      </button>
+                      <button type="button" onClick={() => deleteNoteById(note.id)} className="text-red-500 hover:opacity-100 opacity-75 touch-manipulation" title="Xóa">
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+
       <div className={`p-3 border-t space-y-2 ${theme.borderSubtle}`}>
         <div className="flex items-center justify-between text-xs">
           <span className="truncate flex items-center gap-1.5"><User className="w-3.5 h-3.5 shrink-0" />{currentUser.name}</span>
@@ -1134,12 +1660,90 @@ export default function App() {
           </div>
         )}
 
+        {/* Cửa sổ tạo / sửa ghi chú trực tiếp */}
+        {activeNoteDraft && (
+          <div className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-4" onClick={() => setActiveNoteDraft(null)}>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-md rounded-2xl border p-5 shadow-xl space-y-3.5 ${theme.bgSurface}`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                    <StickyNote className={`w-4 h-4 ${theme.accentText}`} />
+                    {activeNoteDraft.id ? 'Chỉnh sửa ghi chú' : 'Thêm ghi chú mới'}
+                  </h3>
+                  <p className={`text-[11px] truncate ${theme.textMuted}`}>
+                    {activeNoteDraft.volumeTitle} · {activeNoteDraft.bookTitle}
+                    {activeNoteDraft.format === 'pdf' ? ` · Trang ${activeNoteDraft.page || 1}` : ' · Bản HTML'}
+                  </p>
+                </div>
+                <button type="button" onClick={() => setActiveNoteDraft(null)} className="p-1.5 rounded-lg touch-manipulation"><X className="w-4 h-4" /></button>
+              </div>
+
+              <div className="flex items-center gap-2 text-xs">
+                <span className={theme.textMuted}>Màu ghim:</span>
+                {(['amber', 'sky', 'emerald', 'rose'] as NoteColor[]).map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setActiveNoteDraft((d) => (d ? { ...d, color: c } : d))}
+                    className={`w-6 h-6 rounded-full flex items-center justify-center border-2 transition touch-manipulation ${NOTE_COLOR_MAP[c].dot} ${activeNoteDraft.color === c ? 'border-current scale-110' : 'border-transparent opacity-70'}`}
+                    title={NOTE_COLOR_MAP[c].label}
+                  >
+                    {activeNoteDraft.color === c && <Check className="w-3.5 h-3.5 text-white" />}
+                  </button>
+                ))}
+              </div>
+
+              <textarea
+                rows={4}
+                autoFocus
+                placeholder="Nhập từ vựng, ngữ pháp hoặc ghi chú cá nhân của bạn..."
+                value={activeNoteDraft.content}
+                onChange={(e) => setActiveNoteDraft((d) => (d ? { ...d, content: e.target.value } : d))}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    saveNoteDraft();
+                  }
+                }}
+                className={`w-full rounded-xl border p-3 text-base sm:text-sm leading-relaxed select-text ${theme.bgInput}`}
+              />
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                {activeNoteDraft.id ? (
+                  <button
+                    type="button"
+                    onClick={() => deleteNoteById(activeNoteDraft.id!)}
+                    className="px-3 py-2 rounded-lg border border-red-500/30 text-red-500 text-xs inline-flex items-center gap-1 touch-manipulation"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />Xóa
+                  </button>
+                ) : (
+                  <span className={`text-[11px] ${theme.textMuted}`}>Dữ liệu riêng của {currentUser.name}</span>
+                )}
+                <div className="flex items-center gap-2">
+                  <button type="button" onClick={() => setActiveNoteDraft(null)} className={`px-3 py-2 rounded-lg border text-xs touch-manipulation ${theme.bgSurface}`}>Hủy</button>
+                  <button
+                    type="button"
+                    disabled={noteSaving || !activeNoteDraft.content.trim()}
+                    onClick={saveNoteDraft}
+                    className={`px-4 py-2 rounded-lg text-xs font-medium disabled:opacity-50 touch-manipulation ${theme.accentBg}`}
+                  >
+                    {noteSaving ? 'Đang lưu...' : 'Lưu ghi chú'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {privacyShield.active && (
           <div
             onClick={() => setPrivacyShield({ active: false, message: '' })}
             className="fixed inset-0 z-[65] bg-[#1A1918]/95 backdrop-blur-xl flex items-center justify-center p-6 text-center text-[#FAF8F4] overflow-hidden"
           >
-            {/* Watermark bản quyền chỉ xuất hiện trên lớp màn che khi chụp màn hình / in ấn */}
             <div
               aria-hidden="true"
               className="pointer-events-none select-none absolute inset-0 flex flex-wrap items-center justify-around gap-12 p-8 opacity-[0.14]"
@@ -1173,18 +1777,18 @@ export default function App() {
           </div>
         )}
 
-        {sidebarOpen && <aside className={`hidden lg:flex w-[285px] shrink-0 border-r flex-col ${theme.bgSidebar}`}>{renderSidebar()}</aside>}
+        {sidebarOpen && <aside className={`hidden lg:flex w-[295px] shrink-0 border-r flex-col ${theme.bgSidebar}`}>{renderSidebar()}</aside>}
         {mobileDrawerOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
             <div className="fixed inset-0 bg-black/45" onClick={() => setMobileDrawerOpen(false)} />
-            <aside className={`relative z-50 w-[290px] max-w-[85vw] h-[100dvh] border-r flex-col flex ${theme.bgSidebar}`}>{renderSidebar()}</aside>
+            <aside className={`relative z-50 w-[300px] max-w-[88vw] h-[100dvh] border-r flex-col flex ${theme.bgSidebar}`}>{renderSidebar()}</aside>
           </div>
         )}
 
         <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
           <header className={`safe-top shrink-0 border-b px-2.5 sm:px-4 min-h-[3.25rem] py-1.5 flex items-center justify-between gap-1.5 sm:gap-2 ${theme.bgSurface}`}>
             <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-              <button type="button" onClick={() => setMobileDrawerOpen(true)} className="lg:hidden p-2 -ml-1 rounded-lg touch-manipulation" aria-label="Mở mục lục">
+              <button type="button" onClick={() => { setSidebarTab('toc'); setMobileDrawerOpen(true); }} className="lg:hidden p-2 -ml-1 rounded-lg touch-manipulation" aria-label="Mở mục lục">
                 <PanelLeftOpen className="w-5 h-5" />
               </button>
               <button type="button" onClick={() => setSidebarOpen((o) => !o)} className="hidden lg:inline-flex p-1.5 rounded-lg touch-manipulation" aria-label="Ẩn/hiện mục lục">
@@ -1201,6 +1805,20 @@ export default function App() {
                   <button type="button" onClick={() => setViewFormat('pdf')} className={`px-2 py-1 rounded touch-manipulation ${viewFormat === 'pdf' ? theme.bgSurface : theme.textMuted}`}>PDF</button>
                 </div>
               )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarTab('notes');
+                  if (window.innerWidth < 1024) setMobileDrawerOpen(true);
+                  else setSidebarOpen(true);
+                }}
+                className={`px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs inline-flex items-center gap-1 touch-manipulation ${sidebarTab === 'notes' && sidebarOpen ? theme.accentSoft : theme.bgSurface}`}
+                title="Mở Sổ tay ghi chú"
+              >
+                <StickyNote className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sổ tay</span>
+                {notes.length > 0 && <span className="font-mono text-[10px] opacity-80">({notes.length})</span>}
+              </button>
               <button
                 type="button"
                 onClick={() => updateProgress((p) => ({ ...p, completedIds: p.completedIds.includes(activeBook.id) ? p.completedIds.filter((i) => i !== activeBook.id) : [...p.completedIds, activeBook.id] }))}
@@ -1220,7 +1838,7 @@ export default function App() {
             ref={readerMainRef}
             onContextMenu={(e) => {
               const tag = (e.target as HTMLElement)?.tagName;
-              if (tag === 'INPUT' || tag === 'SELECT' || tag === 'BUTTON') return;
+              if (tag === 'INPUT' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'TEXTAREA') return;
               e.preventDefault();
               showBlockedNotice('general');
             }}
@@ -1229,8 +1847,17 @@ export default function App() {
             <div className="max-w-4xl mx-auto space-y-3 sm:space-y-4">
               {viewFormat === 'html' && activeBook?.htmlPath ? (
                 <>
-                  <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex items-center justify-between gap-2 ${theme.bgSurface}`}>
-                    <span className={`text-[11px] truncate ${theme.textMuted}`}>Chụm 2 ngón tay hoặc bấm +/- để thu phóng</span>
+                  <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setNoteMode((m) => !m)}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${noteMode ? 'bg-amber-500 text-white border-amber-600' : theme.bgSidebar}`}
+                      >
+                        <StickyNote className="w-3.5 h-3.5" />
+                        <span>{noteMode ? 'Đang ghim: chạm vào trang' : 'Ghi chú trực tiếp'}</span>
+                      </button>
+                    </div>
                     <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
                       <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
                       <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
@@ -1243,17 +1870,31 @@ export default function App() {
                     iframeRef={htmlIframeRef}
                     onLoad={handleHtmlIframeLoad}
                     darkMode={darkMode}
+                    htmlNotes={currentBookHtmlNotes}
+                    noteMode={noteMode}
+                    scrollTargetPct={htmlScrollPct}
+                    scrollSignal={htmlScrollSignal}
                     onBlocked={showBlockedNotice}
                   />
                 </>
               ) : activeBook?.pdfPath ? (
                 <>
                   <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
-                    <span className="hidden sm:flex text-xs font-medium items-center gap-1.5 truncate max-w-xs">
-                      <FileText className="w-4 h-4 text-amber-600 shrink-0" />
-                      {activeBook.titleVi}
-                    </span>
-                    <div className="w-full sm:w-auto flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setNoteMode((m) => !m)}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 touch-manipulation ${noteMode ? 'bg-amber-500 text-white border-amber-600' : theme.bgSidebar}`}
+                      >
+                        <StickyNote className="w-3.5 h-3.5" />
+                        <span>{noteMode ? 'Chạm vào trang PDF' : 'Ghi chú'}</span>
+                      </button>
+                      <span className="hidden md:flex text-xs font-medium items-center gap-1.5 truncate max-w-[180px]">
+                        <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                        {activeBook.titleVi}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 text-xs">
                       <div className="flex items-center gap-1">
                         <button type="button" disabled={pdfPage <= 1} onClick={() => { const n = Math.max(1, pdfPage - 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
                         <form onSubmit={(e) => { e.preventDefault(); const n = Math.max(1, Math.min(pdfNumPages, Number(pageInput) || 1)); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="inline-flex items-center gap-1">
@@ -1274,6 +1915,23 @@ export default function App() {
                     pdfPath={activeBook.pdfPath}
                     zoom={pdfZoom}
                     darkMode={darkMode}
+                    bookNotes={currentBookPdfNotes}
+                    noteMode={noteMode}
+                    onAddNoteAt={(page, xPct, yPct) => {
+                      if (!activeBook || !activeVolume) return;
+                      setActiveNoteDraft({
+                        bookId: activeBook.id,
+                        bookTitle: activeBook.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
+                        volumeTitle: activeVolume.titleVi,
+                        format: 'pdf',
+                        page,
+                        xPct,
+                        yPct,
+                        color: 'amber',
+                        content: '',
+                      });
+                    }}
+                    onOpenNote={(note) => setActiveNoteDraft({ ...note })}
                     onBlocked={showBlockedNotice}
                     onNumPages={setPdfNumPages}
                     onPageChange={(p) => {
