@@ -6,7 +6,7 @@ import {
   Repeat, ChevronUp, ZoomIn, ZoomOut, ChevronLeft, X, BookMarked,
   Check, Volume2, SkipBack, SkipForward, ShieldAlert, EyeOff,
   StickyNote, Trash2, Plus, MapPin, Edit3,
-  Languages, BookmarkPlus, ExternalLink, Loader2, Highlighter,
+  Languages, BookmarkPlus, Loader2, Highlighter,
 } from 'lucide-react';
 import { loadCurriculum, BookItem } from './data/loadCurriculum';
 import {
@@ -14,6 +14,7 @@ import {
   extractWordAndSentence,
   lookupOfflineDict,
   translateFreeOnline,
+  lookupTaiwanPinyin,
   DictEntry,
 } from './data/zhViDict';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
@@ -160,96 +161,394 @@ function formatShortDate(iso: string): string {
   }
 }
 
-interface ParsedShadowHtml {
-  scopedCss: string;
-  fontFaceCss: string;
-  externalStylesheets: string[];
-  bodyHtml: string;
-}
+function injectHtmlBridge(rawHtml: string, sourceUrl: string): string {
+  const baseHref = sourceUrl.replace(/[^/]*$/, '');
+  const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(rawHtml);
+  const viewportMeta = hasViewport
+    ? ''
+    : '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />';
 
-function resolveRelativeUrl(rawUrl: string, baseUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (
-    !trimmed ||
-    trimmed.startsWith('#') ||
-    trimmed.startsWith('data:') ||
-    trimmed.startsWith('blob:') ||
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('//') ||
-    trimmed.startsWith('mailto:') ||
-    trimmed.startsWith('javascript:')
-  ) {
-    return rawUrl;
+  const bridgeHead = `
+${viewportMeta}
+<base href="${baseHref.replace(/"/g, '&quot;')}" />
+<style id="duongdai-protect-css">
+  html, body {
+    position: relative;
+    -webkit-user-select: none !important;
+    -moz-user-select: none !important;
+    -ms-user-select: none !important;
+    user-select: none !important;
+    -webkit-touch-callout: none !important;
   }
-  try {
-    return new URL(trimmed, baseUrl).href;
-  } catch {
-    return rawUrl;
+  body.dd-note-mode {
+    cursor: crosshair !important;
   }
-}
-
-function rewriteCssUrls(css: string, baseUrl: string): string {
-  return css.replace(/url\((['"]?)([^'")]+)\1\)/gi, (_m, quote, urlVal) => {
-    const resolved = resolveRelativeUrl(urlVal, baseUrl);
-    return `url(${quote || '"'}${resolved}${quote || '"'})`;
-  });
-}
-
-function parseStaticHtmlForShadow(rawHtml: string, sourceUrl: string): ParsedShadowHtml {
-  const baseUrl = new URL(sourceUrl, window.location.href).href;
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(rawHtml, 'text/html');
-
-  // Remove all scripts for safe static rendering
-  doc.querySelectorAll('script, noscript').forEach((el) => el.remove());
-
-  // Collect external stylesheets
-  const externalStylesheets: string[] = [];
-  doc.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
-    const href = link.getAttribute('href');
-    if (href) externalStylesheets.push(resolveRelativeUrl(href, baseUrl));
-  });
-
-  // Collect inline styles & extract @font-face for Safari compatibility
-  const fontFaceBlocks: string[] = [];
-  const cssParts: string[] = [];
-  doc.querySelectorAll('style').forEach((styleEl) => {
-    let cssText = rewriteCssUrls(styleEl.textContent || '', baseUrl);
-    cssText = cssText.replace(/@font-face\s*\{[\s\S]*?\}/gi, (match) => {
-      fontFaceBlocks.push(match);
-      return '';
-    });
-    // Scope html/body selectors to Shadow DOM container
-    cssText = cssText
-      .replace(/(^|[},\s])html(?=[\s,{:.[#])/gi, '$1:host')
-      .replace(/(^|[},\s])body(?=[\s,{:.[#])/gi, '$1.dd-book-root');
-    cssParts.push(cssText);
-    styleEl.remove();
-  });
-
-  // Rewrite relative asset URLs & strip inline event handlers
-  doc.body.querySelectorAll('*').forEach((el) => {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith('on')) {
-        el.removeAttribute(attr.name);
-        continue;
-      }
-      if (name === 'src' || name === 'href' || name === 'poster') {
-        el.setAttribute(attr.name, resolveRelativeUrl(attr.value, baseUrl));
-      } else if (name === 'style' && attr.value.includes('url(')) {
-        el.setAttribute(attr.name, rewriteCssUrls(attr.value, baseUrl));
-      }
+  img, svg, canvas {
+    -webkit-user-drag: none !important;
+  }
+  #dd-note-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 9999;
+  }
+  .dd-note-pin {
+    position: absolute;
+    transform: translate(-50%, -50%);
+    width: 26px;
+    height: 26px;
+    border-radius: 9999px;
+    border: 2px solid #ffffff;
+    color: #ffffff;
+    font-family: system-ui, sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.28);
+    cursor: pointer;
+    pointer-events: auto;
+    transition: transform 0.15s ease;
+  }
+  .dd-note-pin:hover {
+    transform: translate(-50%, -50%) scale(1.15);
+  }
+  .dd-hl-box {
+    position: absolute;
+    border-radius: 3px;
+    cursor: pointer;
+    pointer-events: auto;
+    max-height: 48px;
+    transition: opacity 0.15s ease;
+  }
+  .dd-hl-temp {
+    position: absolute;
+    border-radius: 3px;
+    pointer-events: none;
+    max-height: 64px;
+  }
+  @media print {
+    body > * {
+      display: none !important;
+      visibility: hidden !important;
     }
-  });
+    body::before {
+      content: "${COPYRIGHT_WATERMARK}";
+      display: flex;
+      position: fixed;
+      inset: 0;
+      align-items: center;
+      justify-content: center;
+      font-family: system-ui, sans-serif;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #6b7280;
+      transform: rotate(-24deg);
+      text-align: center;
+    }
+  }
+</style>
+<script id="duongdai-protect-js">
+  (function () {
+    var colorHex = { amber: '#D97706', sky: '#0284C7', emerald: '#059669', rose: '#E11D48' };
+    var hlBg = {
+      amber: 'rgba(252, 211, 77, 0.45)',
+      sky: 'rgba(125, 211, 252, 0.45)',
+      emerald: 'rgba(110, 231, 183, 0.45)',
+      rose: 'rgba(253, 164, 175, 0.45)'
+    };
+    var hlBorder = {
+      amber: 'rgba(217, 119, 6, 0.85)',
+      sky: 'rgba(2, 132, 199, 0.85)',
+      emerald: 'rgba(5, 150, 105, 0.85)',
+      rose: 'rgba(225, 29, 72, 0.85)'
+    };
+    var CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
+    var SENT_BREAK = /[。！？!?\n；;]/;
+    var HL_RE = /\n?\[hl:([0-9.]+),([0-9.]+)(px)?\]\s*$/;
 
-  return {
-    scopedCss: cssParts.join('\n'),
-    fontFaceCss: fontFaceBlocks.join('\n'),
-    externalStylesheets,
-    bodyHtml: doc.body ? doc.body.innerHTML : rawHtml,
-  };
+    window.__ddNoteMode = false;
+    window.__ddZoom = 1;
+
+    function notifyBlocked(reason) {
+      try { window.parent.postMessage({ type: 'DUONGDAI_BLOCKED_ACTION', reason: reason || 'general' }, '*'); } catch (e) {}
+    }
+
+    function ensureLayer() {
+      var layer = document.getElementById('dd-note-layer');
+      if (!layer && document.body) {
+        layer = document.createElement('div');
+        layer.id = 'dd-note-layer';
+        document.body.appendChild(layer);
+      }
+      return layer;
+    }
+
+    function renderOverlay(notes, activeHl, activeColor) {
+      var layer = ensureLayer();
+      if (!layer) return;
+      layer.innerHTML = '';
+
+      if (activeHl && typeof activeHl.leftPct === 'number') {
+        var tmp = document.createElement('div');
+        tmp.className = 'dd-hl-temp';
+        tmp.style.left = activeHl.leftPct + '%';
+        tmp.style.top = activeHl.topPct + '%';
+        tmp.style.width = activeHl.widthPct + '%';
+        tmp.style.height = activeHl.heightPx ? (activeHl.heightPx + 'px') : (activeHl.heightPct + '%');
+        tmp.style.background = hlBg[activeColor] || hlBg.amber;
+        tmp.style.borderBottom = '2px solid ' + (hlBorder[activeColor] || hlBorder.amber);
+        layer.appendChild(tmp);
+      }
+
+      if (!Array.isArray(notes)) return;
+      notes.forEach(function (n, idx) {
+        if (typeof n.xPct !== 'number' || typeof n.yPct !== 'number') return;
+        var m = (n.content || '').match(HL_RE);
+        if (m) {
+          var box = document.createElement('button');
+          box.type = 'button';
+          box.className = 'dd-hl-box';
+          box.style.left = n.xPct + '%';
+          box.style.top = n.yPct + '%';
+          box.style.width = m[1] + '%';
+          box.style.height = m[3] === 'px' ? (m[2] + 'px') : (m[2] + '%');
+          box.style.background = hlBg[n.color] || hlBg.amber;
+          box.style.borderBottom = '2px solid ' + (hlBorder[n.color] || hlBorder.amber);
+          box.style.borderTop = '0';
+          box.style.borderLeft = '0';
+          box.style.borderRight = '0';
+          box.title = (n.content || '').replace(HL_RE, '').trim().slice(0, 100);
+          box.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            try { window.parent.postMessage({ type: 'DUONGDAI_HTML_OPEN_NOTE', noteId: n.id }, '*'); } catch (e) {}
+          });
+          layer.appendChild(box);
+          return;
+        }
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'dd-note-pin';
+        btn.style.left = n.xPct + '%';
+        btn.style.top = n.yPct + '%';
+        btn.style.background = colorHex[n.color] || '#D97706';
+        btn.textContent = String(idx + 1);
+        btn.title = (n.content || '').slice(0, 80);
+        btn.addEventListener('click', function (ev) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          try { window.parent.postMessage({ type: 'DUONGDAI_HTML_OPEN_NOTE', noteId: n.id }, '*'); } catch (e) {}
+        });
+        layer.appendChild(btn);
+      });
+    }
+
+    function extractWord(fullText, rawOffset) {
+      if (!fullText || !CJK_RE.test(fullText)) return null;
+      var offset = Math.max(0, Math.min(fullText.length - 1, rawOffset));
+      var sStart = offset;
+      while (sStart > 0 && !SENT_BREAK.test(fullText[sStart - 1])) sStart--;
+      var sEnd = offset + 1;
+      while (sEnd < fullText.length && !SENT_BREAK.test(fullText[sEnd])) sEnd++;
+      var sentence = fullText.slice(sStart, sEnd).trim().slice(0, 180);
+      var localOffset = Math.max(0, Math.min(sentence.length - 1, offset - sStart));
+      var word = '';
+      if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+        try {
+          var seg = new Intl.Segmenter('zh-TW', { granularity: 'word' });
+          var parts = seg.segment(sentence);
+          for (var it = parts[Symbol.iterator](), step = it.next(); !step.done; step = it.next()) {
+            var p = step.value;
+            if (localOffset >= p.index && localOffset < p.index + p.segment.length) {
+              if (CJK_RE.test(p.segment)) word = p.segment.trim();
+              break;
+            }
+          }
+        } catch (e) {}
+      }
+      if (!word) {
+        var ch = sentence[localOffset];
+        word = (ch && CJK_RE.test(ch)) ? ch : '';
+      }
+      return word ? { word: word, sentence: sentence } : null;
+    }
+
+    var zoomTimer = null;
+    window.addEventListener('message', function (ev) {
+      var d = ev.data || {};
+      if (d.type === 'DUONGDAI_SYNC_NOTES') {
+        window.__ddNoteMode = Boolean(d.noteMode);
+        if (document.body) {
+          document.body.classList.toggle('dd-note-mode', window.__ddNoteMode);
+        }
+        renderOverlay(d.notes || [], d.activeHighlight || null, d.activeHighlightColor || 'amber');
+      } else if (d.type === 'DUONGDAI_SET_ZOOM' && typeof d.zoom === 'number') {
+        var targetZ = d.zoom / 100;
+        window.__ddZoom = targetZ;
+        if (zoomTimer) clearTimeout(zoomTimer);
+        zoomTimer = setTimeout(function () {
+          if (document.documentElement) {
+            document.documentElement.style.zoom = String(targetZ);
+          }
+        }, 60);
+      } else if (d.type === 'DUONGDAI_SCROLL_TO_PCT' && typeof d.yPct === 'number') {
+        var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
+        var targetY = Math.max(0, (d.yPct / 100) * docH - window.innerHeight * 0.35);
+        window.scrollTo({ top: targetY, behavior: 'smooth' });
+      }
+    });
+
+    document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.classList && (t.classList.contains('dd-note-pin') || t.classList.contains('dd-hl-box'))) return;
+
+      var docW = Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 1, 1);
+      var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 1, 1);
+
+      if (window.__ddNoteMode) {
+        e.preventDefault();
+        e.stopPropagation();
+        var xPct = Math.max(3, Math.min(97, (e.pageX / docW) * 100));
+        var yPct = Math.max(1, Math.min(99, (e.pageY / docH) * 100));
+        try {
+          window.parent.postMessage({ type: 'DUONGDAI_HTML_ADD_NOTE', xPct: Number(xPct.toFixed(2)), yPct: Number(yPct.toFixed(4)) }, '*');
+        } catch (err) {}
+        return;
+      }
+
+      // Pinpoint tapped Chinese character via Range.getBoundingClientRect()
+      if (!t || t.nodeType !== 1 || !CJK_RE.test(t.textContent || '')) return;
+      var clickX = e.clientX;
+      var clickY = e.clientY;
+      var range = document.createRange();
+      var walker = document.createTreeWalker(t, NodeFilter.SHOW_TEXT);
+      var bestNode = null;
+      var bestOffset = -1;
+      var bestDist = Infinity;
+      var cur;
+
+      while ((cur = walker.nextNode())) {
+        var txt = cur.textContent || '';
+        if (!CJK_RE.test(txt)) continue;
+        range.selectNodeContents(cur);
+        var nr = range.getBoundingClientRect();
+        if (clickX < nr.left - 12 || clickX > nr.right + 12 || clickY < nr.top - 12 || clickY > nr.bottom + 12) continue;
+        for (var i = 0; i < txt.length; i++) {
+          if (!CJK_RE.test(txt[i])) continue;
+          range.setStart(cur, i);
+          range.setEnd(cur, i + 1);
+          var r = range.getBoundingClientRect();
+          if (!r.width && !r.height) continue;
+          if (clickX >= r.left - 4 && clickX <= r.right + 4 && clickY >= r.top - 4 && clickY <= r.bottom + 4) {
+            bestNode = cur;
+            bestOffset = i;
+            bestDist = 0;
+            break;
+          }
+          var dist = Math.hypot(clickX - (r.left + r.width / 2), clickY - (r.top + r.height / 2));
+          if (dist < bestDist && dist < Math.max(24, r.height * 1.4)) {
+            bestDist = dist;
+            bestNode = cur;
+            bestOffset = i;
+          }
+        }
+        if (bestDist === 0) break;
+      }
+
+      if (!bestNode || bestOffset < 0) return;
+      var blockEl = (bestNode.parentElement && bestNode.parentElement.closest('p, li, td, th, h1, h2, h3, h4, blockquote, div')) || bestNode.parentElement;
+      var fullText = (blockEl && blockEl.textContent) || bestNode.textContent || '';
+      var nodeText = bestNode.textContent || '';
+      var idxInBlock = fullText.indexOf(nodeText);
+      var totalOffset = idxInBlock >= 0 ? idxInBlock + bestOffset : bestOffset;
+      var extracted = extractWord(fullText, totalOffset);
+      if (!extracted) return;
+
+      var hlRect = null;
+      try {
+        var wLen = Math.max(1, extracted.word.length);
+        var wStart = bestOffset;
+        var foundIdx = nodeText.indexOf(extracted.word, Math.max(0, bestOffset - wLen + 1));
+        if (foundIdx >= 0 && foundIdx <= bestOffset) wStart = foundIdx;
+        var wEnd = Math.min(nodeText.length, wStart + wLen);
+        range.setStart(bestNode, wStart);
+        range.setEnd(bestNode, wEnd);
+        var wr = range.getBoundingClientRect();
+        var z = window.__ddZoom || 1;
+        if (wr.width > 0 && wr.height > 0) {
+          var pageLeft = (wr.left / z) + window.scrollX;
+          var pageTop = (wr.top / z) + window.scrollY;
+          var wUnscaled = wr.width / z;
+          var hUnscaled = Math.max(14, Math.min(48, Math.round(wr.height / z)));
+          hlRect = {
+            leftPct: Number(Math.max(0, Math.min(98, (pageLeft / docW) * 100)).toFixed(3)),
+            topPct: Number(Math.max(0, Math.min(99.99, (pageTop / docH) * 100)).toFixed(4)),
+            widthPct: Number(Math.max(0.6, Math.min(100, (wUnscaled / docW) * 100)).toFixed(3)),
+            heightPct: Number(((hUnscaled / docH) * 100).toFixed(4)),
+            heightPx: hUnscaled
+          };
+        }
+      } catch (err) {}
+
+      try {
+        window.parent.postMessage({
+          type: 'DUONGDAI_HTML_LOOKUP',
+          word: extracted.word,
+          sentence: extracted.sentence,
+          xPct: hlRect ? hlRect.leftPct : Number(((e.pageX / docW) * 100).toFixed(3)),
+          yPct: hlRect ? hlRect.topPct : Number(((e.pageY / docH) * 100).toFixed(4)),
+          highlightRect: hlRect
+        }, '*');
+      } catch (err) {}
+    }, true);
+
+    window.print = function () { notifyBlocked('print'); };
+    document.addEventListener('contextmenu', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
+    document.addEventListener('copy', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
+    document.addEventListener('cut', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
+    document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
+    window.addEventListener('beforeprint', function (e) { e.preventDefault(); notifyBlocked('print'); }, true);
+    document.addEventListener('keyup', function (e) {
+      if ((e.key || '') === 'PrintScreen') {
+        e.preventDefault();
+        notifyBlocked('screenshot');
+      }
+    }, true);
+    document.addEventListener('keydown', function (e) {
+      var k = (e.key || '').toLowerCase();
+      var ctrl = e.ctrlKey || e.metaKey;
+      var isShot =
+        e.key === 'PrintScreen' ||
+        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's'));
+      if (isShot) {
+        e.preventDefault();
+        e.stopPropagation();
+        notifyBlocked('screenshot');
+        return;
+      }
+      if (
+        (ctrl && (k === 'p' || k === 's' || k === 'u' || k === 'c')) ||
+        k === 'f12' ||
+        (ctrl && e.shiftKey && (k === 'i' || k === 'j' || k === 'c'))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        notifyBlocked(k === 'p' ? 'print' : 'general');
+      }
+    }, true);
+  })();
+</script>`;
+
+  if (/<head[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${bridgeHead}`);
+  }
+  if (/<html[^>]*>/i.test(rawHtml)) {
+    return rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${bridgeHead}</head>`);
+  }
+  return `<!doctype html><html><head>${bridgeHead}</head><body>${rawHtml}</body></html>`;
 }
 
 let pdfJsLoadPromise: Promise<any> | null = null;
@@ -717,49 +1016,42 @@ function StaticPdfViewer({
 
 const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   htmlPath,
+  title,
+  iframeRef,
+  onLoad,
   zoom,
   darkMode,
   htmlNotes,
   noteMode,
-  scrollContainerRef,
   scrollTargetPct,
   scrollSignal,
-  onAddNote,
-  onOpenNote,
-  onLookupWord,
   activeHighlight,
   activeHighlightColor,
   onBlocked,
 }: {
   htmlPath: string;
+  title: string;
+  iframeRef: React.RefObject<HTMLIFrameElement>;
+  onLoad: () => void;
   zoom: number;
   darkMode: boolean;
   htmlNotes: UserNote[];
   noteMode: boolean;
-  scrollContainerRef: React.RefObject<HTMLElement | null>;
   scrollTargetPct: number | null;
   scrollSignal: number;
-  onAddNote: (xPct: number, yPct: number) => void;
-  onOpenNote: (note: UserNote) => void;
-  onLookupWord: (req: LookupRequest) => void;
   activeHighlight: HighlightRect | null;
   activeHighlightColor: NoteColor;
   onBlocked: (reason?: string) => void;
 }) {
-  const [parsed, setParsed] = useState<ParsedShadowHtml | null>(null);
+  const [srcDoc, setSrcDoc] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
-  const [naturalSize, setNaturalSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
-  const outerBoxRef = useRef<HTMLDivElement | null>(null);
-  const shadowHostRef = useRef<HTMLDivElement | null>(null);
-  const stageRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setErrorMsg('');
-    setParsed(null);
-    setNaturalSize({ width: 0, height: 0 });
+    setSrcDoc('');
 
     fetch(htmlPath)
       .then((res) => {
@@ -768,7 +1060,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
       })
       .then((html) => {
         if (cancelled) return;
-        setParsed(parseStaticHtmlForShadow(html, htmlPath));
+        setSrcDoc(injectHtmlBridge(html, htmlPath));
         setLoading(false);
       })
       .catch((err: Error) => {
@@ -780,253 +1072,50 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
     return () => { cancelled = true; };
   }, [htmlPath]);
 
-  // Inject @font-face into document.head so Safari loads custom fonts inside Shadow DOM
-  useEffect(() => {
-    if (!parsed?.fontFaceCss) return;
-    const styleEl = document.createElement('style');
-    styleEl.setAttribute('data-dd-shadow-fonts', 'true');
-    styleEl.textContent = parsed.fontFaceCss;
-    document.head.appendChild(styleEl);
-    return () => {
-      styleEl.remove();
-    };
-  }, [parsed?.fontFaceCss]);
-
-  // Mount static HTML inside Shadow DOM for full CSS isolation + content-visibility performance
-  useEffect(() => {
-    const host = shadowHostRef.current;
-    if (!host || !parsed) return;
-
-    const shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
-    shadow.innerHTML = '';
-
-    parsed.externalStylesheets.forEach((href) => {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = href;
-      shadow.appendChild(link);
-    });
-
-    const baseStyle = document.createElement('style');
-    baseStyle.textContent = `
-      :host {
-        display: block;
-        width: 100%;
-        -webkit-text-size-adjust: 100%;
-        -webkit-user-select: none !important;
-        -moz-user-select: none !important;
-        user-select: none !important;
-        -webkit-touch-callout: none !important;
-      }
-      .dd-book-root {
-        position: relative;
-        width: 100%;
-        box-sizing: border-box;
-      }
-      .dd-book-root > section,
-      .dd-book-root > article,
-      .dd-book-root > div,
-      .dd-book-root > .page,
-      .dd-book-root > .sheet {
-        content-visibility: auto;
-        contain-intrinsic-size: auto 900px;
-      }
-      img, svg, canvas {
-        max-width: 100%;
-        height: auto;
-        -webkit-user-drag: none !important;
-        pointer-events: none;
-      }
-    `;
-    shadow.appendChild(baseStyle);
-
-    if (parsed.scopedCss) {
-      const bookStyle = document.createElement('style');
-      bookStyle.textContent = parsed.scopedCss;
-      shadow.appendChild(bookStyle);
-    }
-
-    const wrapper = document.createElement('div');
-    wrapper.className = 'dd-book-root';
-    wrapper.innerHTML = parsed.bodyHtml;
-    shadow.appendChild(wrapper);
-
-    let rafId = 0;
-    const measure = () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => {
-        const w = Math.max(wrapper.scrollWidth, host.clientWidth, 320);
-        const h = Math.max(wrapper.scrollHeight, wrapper.offsetHeight, 400);
-        setNaturalSize((prev) =>
-          Math.abs(prev.width - w) > 1 || Math.abs(prev.height - h) > 2 ? { width: w, height: h } : prev
-        );
-      });
-    };
-
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(wrapper);
-
-    const imgs = Array.from(wrapper.querySelectorAll('img'));
-    imgs.forEach((img) => {
-      if (!img.complete) img.addEventListener('load', measure, { once: true });
-    });
-
-    const onCopy = (e: Event) => { e.preventDefault(); onBlocked('general'); };
-    const onDrag = (e: Event) => { e.preventDefault(); };
-    shadow.addEventListener('copy', onCopy, true);
-    shadow.addEventListener('cut', onCopy, true);
-    shadow.addEventListener('dragstart', onDrag, true);
-
-    return () => {
-      if (rafId) cancelAnimationFrame(rafId);
-      ro.disconnect();
-      shadow.removeEventListener('copy', onCopy, true);
-      shadow.removeEventListener('cut', onCopy, true);
-      shadow.removeEventListener('dragstart', onDrag, true);
-    };
-  }, [parsed, onBlocked]);
-
-  const scale = zoom / 100;
-
-  // Scroll smoothly to target note percentage inside main reader container
-  useEffect(() => {
-    if (scrollSignal === 0 || scrollTargetPct === null || loading || !naturalSize.height) return;
-    const container = scrollContainerRef.current;
-    const stage = stageRef.current;
-    if (!container || !stage) return;
-
-    const t = window.setTimeout(() => {
-      const containerRect = container.getBoundingClientRect();
-      const stageRect = stage.getBoundingClientRect();
-      const stageTopInScroll = stageRect.top - containerRect.top + container.scrollTop;
-      const targetY = Math.max(
-        0,
-        stageTopInScroll + (scrollTargetPct / 100) * (naturalSize.height * scale) - container.clientHeight * 0.35
+  const syncOverlayToIframe = useCallback(() => {
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        {
+          type: 'DUONGDAI_SYNC_NOTES',
+          noteMode,
+          activeHighlight,
+          activeHighlightColor,
+          notes: htmlNotes.map((n) => ({
+            id: n.id,
+            xPct: n.xPct,
+            yPct: n.yPct,
+            color: n.color,
+            content: n.content,
+          })),
+        },
+        '*'
       );
-      container.scrollTo({ top: targetY, behavior: 'smooth' });
-    }, 180);
+    } catch {}
+  }, [iframeRef, htmlNotes, noteMode, activeHighlight, activeHighlightColor]);
 
-    return () => window.clearTimeout(t);
-  }, [scrollTargetPct, scrollSignal, loading, naturalSize.height, scale, scrollContainerRef]);
+  useEffect(() => {
+    if (!loading) syncOverlayToIframe();
+  }, [loading, syncOverlayToIframe]);
 
-  const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const xPct = Number(Math.max(3, Math.min(97, ((e.clientX - rect.left) / rect.width) * 100)).toFixed(2));
-    const yPct = Number(Math.max(1, Math.min(99, ((e.clientY - rect.top) / rect.height) * 100)).toFixed(2));
+  useEffect(() => {
+    if (loading) return;
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
+    } catch {}
+  }, [zoom, loading, iframeRef]);
 
-    if (noteMode) {
-      onAddNote(xPct, yPct);
-      return;
-    }
-
-    // Normal reading mode: pinpoint exact tapped Chinese character inside Shadow DOM (works on Safari iOS/macOS & Chrome at any zoom)
-    const path = (e.nativeEvent as any).composedPath?.() as Node[] | undefined;
-    const hitEl = path?.find(
-      (n): n is HTMLElement =>
-        Boolean(n) &&
-        n.nodeType === Node.ELEMENT_NODE &&
-        n !== shadowHostRef.current &&
-        hasChineseChar(n.textContent || '')
-    );
-    if (!hitEl) return;
-
-    const clickX = e.clientX;
-    const clickY = e.clientY;
-    const range = document.createRange();
-    const walker = document.createTreeWalker(hitEl, NodeFilter.SHOW_TEXT);
-
-    let bestNode: Text | null = null;
-    let bestOffset = -1;
-    let bestDist = Infinity;
-
-    let current: Node | null;
-    while ((current = walker.nextNode())) {
-      const tNode = current as Text;
-      const txt = tNode.textContent || '';
-      if (!hasChineseChar(txt)) continue;
-
-      range.selectNodeContents(tNode);
-      const nodeRect = range.getBoundingClientRect();
-      if (
-        clickX < nodeRect.left - 12 ||
-        clickX > nodeRect.right + 12 ||
-        clickY < nodeRect.top - 12 ||
-        clickY > nodeRect.bottom + 12
-      ) {
-        continue;
-      }
-
-      for (let i = 0; i < txt.length; i++) {
-        if (!hasChineseChar(txt[i])) continue;
-        range.setStart(tNode, i);
-        range.setEnd(tNode, i + 1);
-        const r = range.getBoundingClientRect();
-        if (!r.width && !r.height) continue;
-
-        if (clickX >= r.left - 4 && clickX <= r.right + 4 && clickY >= r.top - 4 && clickY <= r.bottom + 4) {
-          bestNode = tNode;
-          bestOffset = i;
-          bestDist = 0;
-          break;
-        }
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        const dist = Math.hypot(clickX - cx, clickY - cy);
-        if (dist < bestDist && dist < Math.max(24, r.height * 1.4)) {
-          bestDist = dist;
-          bestNode = tNode;
-          bestOffset = i;
-        }
-      }
-      if (bestDist === 0) break;
-    }
-
-    if (!bestNode || bestOffset < 0) return;
-
-    const blockEl = bestNode.parentElement?.closest('p, li, td, th, h1, h2, h3, h4, blockquote, div') || bestNode.parentElement;
-    const fullText = blockEl?.textContent || bestNode.textContent || '';
-    const nodeText = bestNode.textContent || '';
-    const idxInBlock = fullText.indexOf(nodeText);
-    const totalOffset = idxInBlock >= 0 ? idxInBlock + bestOffset : bestOffset;
-    const extracted = extractWordAndSentence(fullText, totalOffset);
-    if (extracted) {
-      let highlightRect: HighlightRect | undefined;
+  useEffect(() => {
+    if (scrollSignal === 0 || scrollTargetPct === null || loading) return;
+    const t = window.setTimeout(() => {
       try {
-        const wLen = Math.max(1, extracted.word.length);
-        let wStart = bestOffset;
-        const localSearchStart = Math.max(0, bestOffset - wLen + 1);
-        const foundIdx = nodeText.indexOf(extracted.word, localSearchStart);
-        if (foundIdx >= 0 && foundIdx <= bestOffset) {
-          wStart = foundIdx;
-        }
-        const wEnd = Math.min(nodeText.length, wStart + wLen);
-        range.setStart(bestNode, wStart);
-        range.setEnd(bestNode, wEnd);
-        const wRect = range.getBoundingClientRect();
-        if (wRect.width > 0 && wRect.height > 0) {
-          const unscaledHeightPx = Math.max(14, Math.min(64, Math.round(wRect.height / Math.max(0.1, scale))));
-          highlightRect = {
-            leftPct: Number(Math.max(0, Math.min(98, ((wRect.left - rect.left) / rect.width) * 100)).toFixed(3)),
-            topPct: Number(Math.max(0, Math.min(99.99, ((wRect.top - rect.top) / rect.height) * 100)).toFixed(4)),
-            widthPct: Number(Math.max(0.6, Math.min(100, (wRect.width / rect.width) * 100)).toFixed(3)),
-            heightPct: Number(((wRect.height / rect.height) * 100).toFixed(4)),
-            heightPx: unscaledHeightPx,
-          };
-        }
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'DUONGDAI_SCROLL_TO_PCT', yPct: scrollTargetPct },
+          '*'
+        );
       } catch {}
-
-      onLookupWord({
-        word: extracted.word,
-        sentence: extracted.sentence,
-        format: 'html',
-        xPct: highlightRect ? highlightRect.leftPct : xPct,
-        yPct: highlightRect ? highlightRect.topPct : yPct,
-        highlightRect,
-      });
-    }
-  };
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [scrollTargetPct, scrollSignal, loading, iframeRef]);
 
   if (errorMsg) {
     return (
@@ -1036,95 +1125,31 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
     );
   }
 
-  const scaledWidth = naturalSize.width > 0 ? Math.round(naturalSize.width * scale) : undefined;
-  const scaledHeight = naturalSize.height > 0 ? Math.round(naturalSize.height * scale) : undefined;
-
   return (
     <div
-      ref={outerBoxRef}
-      className={`relative protected-content rounded-xl overflow-x-auto ios-scroll py-1 ${darkMode ? 'bg-[#262522]' : 'bg-[#F0ECE2]/60'}`}
+      className="relative protected-content rounded-xl border overflow-hidden bg-white"
       onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
     >
       {loading ? (
-        <div className={`h-[62dvh] sm:h-[74dvh] flex items-center justify-center text-xs ${darkMode ? 'bg-[#262522] text-[#A8A298]' : 'bg-[#F0ECE2] text-[#6E685F]'}`}>
+        <div className={`h-[64dvh] sm:h-[76dvh] flex items-center justify-center text-xs ${darkMode ? 'bg-[#262522] text-[#A8A298]' : 'bg-[#F0ECE2] text-[#6E685F]'}`}>
           Đang tải tài liệu HTML...
         </div>
       ) : (
-        <div
-          className="relative mx-auto"
-          style={{
-            width: scaledWidth ? `${scaledWidth}px` : '100%',
-            height: scaledHeight ? `${scaledHeight}px` : 'auto',
-            minHeight: '60dvh',
-          }}
-        >
-          <div
-            ref={stageRef}
-            onClick={handleStageClick}
-            className={`relative origin-top-left ${noteMode ? 'cursor-crosshair' : ''}`}
-            style={{
-              width: naturalSize.width > 0 ? `${naturalSize.width}px` : '100%',
-              transform: scale === 1 ? 'none' : `scale(${scale})`,
-              willChange: 'transform',
+        <div className="ios-scroll overflow-auto h-[66dvh] sm:h-[78dvh] w-full">
+          <iframe
+            ref={iframeRef}
+            onLoad={() => {
+              onLoad();
+              syncOverlayToIframe();
+              try {
+                iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
+              } catch {}
             }}
-          >
-            <div ref={shadowHostRef} className="w-full" />
-            {activeHighlight && (
-              <div
-                style={{
-                  left: `${activeHighlight.leftPct}%`,
-                  top: `${activeHighlight.topPct}%`,
-                  width: `${activeHighlight.widthPct}%`,
-                  height: activeHighlight.heightPx ? `${activeHighlight.heightPx}px` : `${activeHighlight.heightPct}%`,
-                  maxHeight: '64px',
-                }}
-                className={`absolute z-[9] rounded-[3px] pointer-events-none transition-all ${NOTE_COLOR_MAP[activeHighlightColor]?.hl || NOTE_COLOR_MAP.amber.hl}`}
-              />
-            )}
-            {htmlNotes.map((note, idx) => {
-              const hl = parseHighlightNote(note.content);
-              if (hl) {
-                return (
-                  <button
-                    key={note.id}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenNote(note);
-                    }}
-                    style={{
-                      left: `${note.xPct ?? 10}%`,
-                      top: `${note.yPct ?? 10}%`,
-                      width: `${hl.wPct}%`,
-                      height: hl.hUnit === 'px' ? `${hl.hVal}px` : `${hl.hVal}%`,
-                      maxHeight: '48px',
-                    }}
-                    title={hl.cleanContent}
-                    className={`absolute z-10 rounded-[3px] cursor-pointer transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.hl || NOTE_COLOR_MAP.amber.hl}`}
-                  />
-                );
-              }
-              return (
-                <button
-                  key={note.id}
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenNote(note);
-                  }}
-                  style={{
-                    left: `${note.xPct ?? 88}%`,
-                    top: `${note.yPct ?? 12}%`,
-                    transform: 'translate(-50%, -50%)',
-                  }}
-                  title={note.content}
-                  className={`absolute z-10 w-7 h-7 rounded-full border-2 shadow-md flex items-center justify-center text-[11px] font-bold hover:scale-110 transition touch-manipulation ${NOTE_COLOR_MAP[note.color]?.pin || NOTE_COLOR_MAP.amber.pin}`}
-                >
-                  {idx + 1}
-                </button>
-              );
-            })}
-          </div>
+            title={title}
+            srcDoc={srcDoc}
+            sandbox="allow-scripts allow-same-origin"
+            className="w-full h-full min-h-[66dvh] sm:min-h-[78dvh] bg-white block border-0"
+          />
         </div>
       )}
     </div>
@@ -1172,6 +1197,7 @@ export default function App() {
   const [highlightSaving, setHighlightSaving] = useState(false);
   const [onlineTranslation, setOnlineTranslation] = useState<string | null>(null);
   const [onlineLoading, setOnlineLoading] = useState(false);
+  const [fetchedPinyin, setFetchedPinyin] = useState<string | null>(null);
 
   const [activeBookId, setActiveBookId] = useState<string>(allBooks[0]?.id || '');
   const [viewFormat, setViewFormat] = useState<'html' | 'pdf'>('html');
@@ -1191,6 +1217,7 @@ export default function App() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const readerMainRef = useRef<HTMLElement | null>(null);
+  const htmlIframeRef = useRef<HTMLIFrameElement | null>(null);
   const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
   const zoomRef = useRef<number>(100);
   const toastTimerRef = useRef<number | null>(null);
@@ -1296,10 +1323,47 @@ export default function App() {
 
     const onWindowBlur = () => {
       if (!currentUser) return;
+      if (document.activeElement === htmlIframeRef.current) return;
       setPrivacyShield({
         active: true,
         message: 'Nội dung đã tạm ẩn khi mở ứng dụng khác hoặc công cụ chụp màn hình.',
       });
+    };
+
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'DUONGDAI_BLOCKED_ACTION') {
+        showBlockedNotice(d.reason || 'general');
+      } else if (d.type === 'DUONGDAI_HTML_ADD_NOTE') {
+        const { activeBook: b, activeVolume: v } = latestStateRef.current;
+        if (!b || !v) return;
+        setActiveNoteDraft({
+          bookId: b.id,
+          bookTitle: b.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
+          volumeTitle: v.titleVi,
+          format: 'html',
+          xPct: d.xPct,
+          yPct: d.yPct,
+          color: 'amber',
+          content: '',
+        });
+      } else if (d.type === 'DUONGDAI_HTML_OPEN_NOTE') {
+        const found = latestStateRef.current.notes.find((n) => n.id === d.noteId);
+        if (found) setActiveNoteDraft({ ...found });
+      } else if (d.type === 'DUONGDAI_HTML_LOOKUP' && d.word) {
+        setLookupReq({
+          word: d.word,
+          sentence: d.sentence || d.word,
+          format: 'html',
+          xPct: d.xPct,
+          yPct: d.yPct,
+          highlightRect: d.highlightRect || undefined,
+        });
+        setLookupQuery(d.word);
+        setLookupTab('word');
+        setOnlineTranslation(null);
+      }
     };
 
     window.addEventListener('keydown', onKeyDown, true);
@@ -1307,6 +1371,7 @@ export default function App() {
     window.addEventListener('beforeprint', onBeforePrint, true);
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('message', onMessage);
 
     return () => {
       window.print = originalPrint;
@@ -1315,6 +1380,7 @@ export default function App() {
       window.removeEventListener('beforeprint', onBeforePrint, true);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('message', onMessage);
     };
   }, [showBlockedNotice, currentUser]);
 
@@ -1652,23 +1718,11 @@ export default function App() {
     return attachZoomGestures(readerMainRef.current);
   }, [currentUser]);
 
-  const handleHtmlAddNote = useCallback((xPct: number, yPct: number) => {
-    const { activeBook: b, activeVolume: v } = latestStateRef.current;
-    if (!b || !v) return;
-    setActiveNoteDraft({
-      bookId: b.id,
-      bookTitle: b.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
-      volumeTitle: v.titleVi,
-      format: 'html',
-      xPct,
-      yPct,
-      color: 'amber',
-      content: '',
-    });
-  }, []);
-
-  const handleHtmlOpenNote = useCallback((note: UserNote) => {
-    setActiveNoteDraft({ ...note });
+  const handleHtmlIframeLoad = useCallback(() => {
+    try {
+      const doc = htmlIframeRef.current?.contentDocument;
+      if (doc) attachZoomGestures(doc);
+    } catch {}
   }, []);
 
   const handleLookupWord = useCallback((req: LookupRequest) => {
@@ -1704,15 +1758,27 @@ export default function App() {
     if (!lookupReq || !activeLookupText) {
       setOnlineTranslation(null);
       setOnlineLoading(false);
+      setFetchedPinyin(null);
       return;
     }
-    // Skip online fetch if exact offline dictionary hit exists in word mode
+
+    let cancelled = false;
+
+    if (offlineLookup.exact?.pinyin) {
+      setFetchedPinyin(offlineLookup.exact.pinyin);
+    } else {
+      setFetchedPinyin(null);
+      lookupTaiwanPinyin(activeLookupText).then((py) => {
+        if (!cancelled) setFetchedPinyin(py);
+      });
+    }
+
     if (lookupTab === 'word' && offlineLookup.exact) {
       setOnlineTranslation(null);
       setOnlineLoading(false);
-      return;
+      return () => { cancelled = true; };
     }
-    let cancelled = false;
+
     setOnlineLoading(true);
     setOnlineTranslation(null);
     translateFreeOnline(activeLookupText).then((res) => {
@@ -1731,7 +1797,7 @@ export default function App() {
     if (offlineLookup.exact) {
       parts.push(`${offlineLookup.exact.zh} (${offlineLookup.exact.pinyin}): ${offlineLookup.exact.vi}`);
     } else {
-      parts.push(target);
+      parts.push(fetchedPinyin ? `${target} (${fetchedPinyin})` : target);
       if (onlineTranslation) parts.push(`→ ${onlineTranslation}`);
       if (offlineLookup.breakdown.length > 0) {
         parts.push(
@@ -1763,7 +1829,7 @@ export default function App() {
       if (offlineLookup.exact) {
         parts.push(`${offlineLookup.exact.zh} (${offlineLookup.exact.pinyin}): ${offlineLookup.exact.vi}`);
       } else {
-        parts.push(target);
+        parts.push(fetchedPinyin ? `${target} (${fetchedPinyin})` : target);
         if (onlineTranslation) parts.push(`→ ${onlineTranslation}`);
       }
       const hlRect = lookupReq.highlightRect;
@@ -2198,9 +2264,9 @@ export default function App() {
                 <div className={`rounded-xl border p-3 space-y-1.5 ${theme.bgSidebar}`}>
                   <div className="flex items-baseline justify-between gap-2 flex-wrap">
                     <span className="text-lg font-bold tracking-wide">{activeLookupText}</span>
-                    {offlineLookup.exact && (
+                    {(offlineLookup.exact?.pinyin || fetchedPinyin) && (
                       <span className="text-xs font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300">
-                        {offlineLookup.exact.pinyin}
+                        {offlineLookup.exact?.pinyin || fetchedPinyin}
                       </span>
                     )}
                   </div>
@@ -2218,15 +2284,10 @@ export default function App() {
                       <span>Đang tra nghĩa...</span>
                     </div>
                   ) : onlineTranslation ? (
-                    <div className="space-y-1">
-                      <p className="text-sm font-medium">{onlineTranslation}</p>
-                      <p className={`text-[10px] ${theme.textMuted}`}>
-                        Bản dịch nhanh miễn phí (không dùng AI — có thể mang tính tham khảo).
-                      </p>
-                    </div>
+                    <p className="text-sm font-medium">{onlineTranslation}</p>
                   ) : (
                     <p className={`text-xs ${theme.textMuted}`}>
-                      Chưa có trong từ điển cơ bản. Bạn có thể bấm Hanzii / 萌典 bên dưới để xem chi tiết.
+                      Chưa tìm thấy nghĩa cho cụm từ này.
                     </p>
                   )}
                 </div>
@@ -2254,25 +2315,7 @@ export default function App() {
                   </div>
                 )}
 
-                <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
-                  <div className="flex items-center gap-2 text-[11px]">
-                    <a
-                      href={`https://hanzii.net/search/word/${encodeURIComponent(activeLookupText)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1 underline ${theme.accentText}`}
-                    >
-                      Hanzii <ExternalLink className="w-3 h-3" />
-                    </a>
-                    <a
-                      href={`https://www.moedict.tw/${encodeURIComponent(activeLookupText)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center gap-1 underline ${theme.accentText}`}
-                    >
-                      萌典 <ExternalLink className="w-3 h-3" />
-                    </a>
-                  </div>
+                <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {lookupReq.highlightRect && (
                       <div className="flex items-center gap-1 mr-1">
@@ -2540,16 +2583,15 @@ export default function App() {
                   </div>
                   <ProtectedHtmlViewer
                     htmlPath={activeBook.htmlPath}
+                    title={activeBook.titleVi}
+                    iframeRef={htmlIframeRef}
+                    onLoad={handleHtmlIframeLoad}
                     zoom={pdfZoom}
                     darkMode={darkMode}
                     htmlNotes={currentBookHtmlNotes}
                     noteMode={noteMode}
-                    scrollContainerRef={readerMainRef}
                     scrollTargetPct={htmlScrollPct}
                     scrollSignal={htmlScrollSignal}
-                    onAddNote={handleHtmlAddNote}
-                    onOpenNote={handleHtmlOpenNote}
-                    onLookupWord={handleLookupWord}
                     activeHighlight={lookupReq?.format === 'html' ? (lookupReq.highlightRect || null) : null}
                     activeHighlightColor={highlightColor}
                     onBlocked={showBlockedNotice}

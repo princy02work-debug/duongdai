@@ -443,3 +443,70 @@ export async function translateFreeOnline(text: string): Promise<string | null> 
     return null;
   }
 }
+
+const pinyinCache = new Map<string, string>();
+
+async function fetchMoedictPinyin(term: string): Promise<string | null> {
+  const clean = term.trim();
+  if (!clean) return null;
+  const cached = pinyinCache.get(clean);
+  if (cached) return cached;
+
+  try {
+    const res = await fetch(`https://www.moedict.tw/uni/${encodeURIComponent(clean)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const raw: string = String(data?.heteronyms?.[0]?.pinyin || '').trim();
+    if (!raw) return null;
+    // Strip optional labels like (語音) / (讀音)
+    const cleaned = raw.replace(/\([^)]*\)|（[^）]*）/g, '').replace(/\s+/g, ' ').trim();
+    if (cleaned) {
+      pinyinCache.set(clean, cleaned);
+      return cleaned;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Look up official Taiwanese Mandarin Pinyin for any Traditional Chinese word or sentence
+ * (offline dictionary first -> Moedict word API -> per-character Moedict fallback).
+ */
+export async function lookupTaiwanPinyin(text: string): Promise<string | null> {
+  const clean = text.trim().slice(0, 80);
+  if (!clean || !hasChineseChar(clean)) return null;
+
+  if (ZH_VI_DICT[clean]?.pinyin) return ZH_VI_DICT[clean].pinyin;
+  const cached = pinyinCache.get(clean);
+  if (cached) return cached;
+
+  // 1. Try whole-word lookup first (most accurate for multi-pronunciation words like 教材, 垃圾, 便宜)
+  if (clean.length <= 8) {
+    const whole = await fetchMoedictPinyin(clean);
+    if (whole) return whole;
+  }
+
+  // 2. Fallback: look up each unique Chinese character (up to 30 chars)
+  const chars = Array.from(clean).filter((ch) => hasChineseChar(ch)).slice(0, 30);
+  if (!chars.length) return null;
+  const uniqueChars = Array.from(new Set(chars));
+  await Promise.all(
+    uniqueChars.map(async (ch) => {
+      if (ZH_VI_DICT[ch]?.pinyin) {
+        pinyinCache.set(ch, ZH_VI_DICT[ch].pinyin.split('/')[0].trim());
+        return;
+      }
+      if (!pinyinCache.has(ch)) {
+        await fetchMoedictPinyin(ch);
+      }
+    })
+  );
+
+  const parts = chars.map((ch) => pinyinCache.get(ch) || '').filter(Boolean);
+  if (!parts.length) return null;
+  const joined = parts.join(' ');
+  pinyinCache.set(clean, joined);
+  return joined;
+}
