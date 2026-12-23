@@ -6,9 +6,9 @@ import {
   Repeat, ChevronUp, ZoomIn, ZoomOut, ChevronLeft, X, BookMarked,
   Check, Volume2, SkipBack, SkipForward, ShieldAlert, EyeOff,
   StickyNote, Trash2, Plus, MapPin, Edit3,
-  Languages, BookmarkPlus, Loader2, Highlighter, VolumeX, GripHorizontal,
+  Languages, BookmarkPlus, Bookmark, Loader2, Highlighter, VolumeX, GripHorizontal,
 } from 'lucide-react';
-import { loadCurriculum, BookItem } from './data/loadCurriculum';
+import { loadCurriculum, BookItem, AudioTrack } from './data/loadCurriculum';
 import {
   hasChineseChar,
   extractWordAndSentence,
@@ -165,7 +165,9 @@ function formatShortDate(iso: string): string {
 
 function injectHtmlBridge(rawHtml: string, sourceUrl: string, initialDarkMode = false): string {
   const baseHref = sourceUrl.replace(/[^/]*$/, '');
-  const cleanedHtml = rawHtml.replace(/<meta[^>]+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '');
+  const cleanedHtml = rawHtml
+    .replace(/<meta[^>]+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '')
+    .replace(/<img\b(?![^>]*\bloading=)/gi, '<img loading="lazy" decoding="async"');
   const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(cleanedHtml);
   const viewportMeta = hasViewport
     ? ''
@@ -218,12 +220,75 @@ ${viewportMeta}
     position: relative !important;
     margin-left: auto !important;
     margin-right: auto !important;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 794px 1123px;
+    contain: layout style;
   }
   .dd-page-layer {
     position: absolute;
     inset: 0;
     pointer-events: none;
     z-index: 25;
+  }
+  .dd-dogear {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    z-index: 35;
+    pointer-events: auto;
+    opacity: 0.22;
+    transition: width 0.2s ease, height 0.2s ease, opacity 0.2s ease;
+  }
+  .pdf-page:hover .dd-dogear,
+  section[data-page]:hover .dd-dogear,
+  .dd-dogear:hover,
+  .dd-dogear:focus-visible {
+    opacity: 0.85;
+  }
+  .dd-dogear::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 0 22px 22px 0;
+    border-color: transparent var(--dd-app-bg, #1A1918) transparent transparent;
+    transition: border-width 0.2s ease;
+  }
+  .dd-dogear::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 0;
+    height: 0;
+    border-style: solid;
+    border-width: 22px 0 0 22px;
+    border-color: transparent transparent transparent #E7DFC8;
+    box-shadow: -2px 2px 5px rgba(0, 0, 0, 0.14);
+    transition: border-width 0.2s ease, border-color 0.2s ease;
+  }
+  .dd-dogear.is-folded {
+    width: 48px;
+    height: 48px;
+    opacity: 1 !important;
+  }
+  .dd-dogear.is-folded::before {
+    border-width: 0 44px 44px 0;
+    border-color: transparent var(--dd-app-bg, #1A1918) transparent transparent;
+  }
+  .dd-dogear.is-folded::after {
+    border-width: 44px 0 0 44px;
+    border-color: transparent transparent transparent #F59E0B;
+    box-shadow: -3px 4px 10px rgba(0, 0, 0, 0.26);
   }
   html.dd-dark.dd-has-pages .pdf-page,
   html.dd-dark.dd-has-pages section[data-page] {
@@ -353,6 +418,61 @@ ${viewportMeta}
       root.classList.toggle('dd-light', !isDark);
     }
 
+    window.__ddBookmarkedPage = null;
+
+    function renderDogEars(bookmarkedPage) {
+      if (typeof bookmarkedPage !== 'undefined') {
+        window.__ddBookmarkedPage = bookmarkedPage;
+      }
+      var pages = document.querySelectorAll('.pdf-page, section[data-page]');
+      for (var i = 0; i < pages.length; i++) {
+        var pageEl = pages[i];
+        var pageNum = i + 1;
+        var btn = pageEl.querySelector(':scope > .dd-dogear');
+        if (!btn) {
+          btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'dd-dogear';
+          btn.setAttribute('data-dd-page', String(pageNum));
+          (function (pNum) {
+            btn.addEventListener('click', function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              try {
+                window.parent.postMessage({ type: 'DUONGDAI_HTML_TOGGLE_BOOKMARK', page: pNum }, '*');
+              } catch (e) {}
+            });
+          })(pageNum);
+          pageEl.appendChild(btn);
+        }
+        var isFolded = window.__ddBookmarkedPage === pageNum;
+        btn.classList.toggle('is-folded', isFolded);
+        btn.title = isFolded
+          ? ('Đã gấp góc đánh dấu trang ' + pageNum + ' (bấm để mở góc)')
+          : ('Gấp góc đánh dấu đang học ở trang ' + pageNum);
+        btn.setAttribute('aria-label', btn.title);
+      }
+    }
+
+    function detectCurrentVisiblePage() {
+      var pages = document.querySelectorAll('.pdf-page, section[data-page]');
+      if (!pages.length) return 1;
+      var midY = window.innerHeight * 0.42;
+      var bestPage = 1;
+      var bestDist = Infinity;
+      for (var i = 0; i < pages.length; i++) {
+        var r = pages[i].getBoundingClientRect();
+        if (r.top <= midY && r.bottom >= midY) return i + 1;
+        var center = (r.top + r.bottom) / 2;
+        var d = Math.abs(center - midY);
+        if (d < bestDist) {
+          bestDist = d;
+          bestPage = i + 1;
+        }
+      }
+      return bestPage;
+    }
+
     function syncBookCanvas() {
       var firstPage = document.querySelector('.pdf-page, section[data-page]');
       if (firstPage && document.documentElement) {
@@ -364,6 +484,7 @@ ${viewportMeta}
           p.style.setProperty('max-width', 'none', 'important');
           p = p.parentElement;
         }
+        renderDogEars();
       }
     }
 
@@ -528,10 +649,21 @@ ${viewportMeta}
         }, 60);
       } else if (d.type === 'DUONGDAI_SET_THEME' && typeof d.darkMode === 'boolean') {
         applyTheme(d.darkMode);
+      } else if (d.type === 'DUONGDAI_SYNC_BOOKMARK') {
+        renderDogEars(typeof d.page === 'number' ? d.page : null);
+      } else if (d.type === 'DUONGDAI_TOGGLE_BOOKMARK_CURRENT') {
+        var curP = detectCurrentVisiblePage();
+        try {
+          window.parent.postMessage({ type: 'DUONGDAI_HTML_TOGGLE_BOOKMARK', page: curP }, '*');
+        } catch (e) {}
       } else if (d.type === 'DUONGDAI_SCROLL_TO_PCT') {
         var pages = getPages();
         if (typeof d.page === 'number' && d.page >= 1 && pages.length >= d.page) {
-          pages[d.page - 1].scrollIntoView({ behavior: 'smooth', block: 'center' });
+          var targetEl = pages[d.page - 1];
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setTimeout(function () {
+            try { targetEl.scrollIntoView({ behavior: 'auto', block: 'center' }); } catch (e) {}
+          }, 160);
         } else if (typeof d.yPct === 'number') {
           var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
           var targetY = Math.max(0, (d.yPct / 100) * docH - window.innerHeight * 0.35);
@@ -542,7 +674,7 @@ ${viewportMeta}
 
     document.addEventListener('click', function (e) {
       var t = e.target;
-      if (t && t.classList && (t.classList.contains('dd-note-pin') || t.classList.contains('dd-hl-box'))) return;
+      if (t && t.classList && (t.classList.contains('dd-note-pin') || t.classList.contains('dd-hl-box') || t.classList.contains('dd-dogear'))) return;
 
       if (window.__ddNoteMode) {
         e.preventDefault();
@@ -730,7 +862,7 @@ function loadPdfJs(): Promise<any> {
   return pdfJsLoadPromise;
 }
 
-function LazyPdfPage({
+const LazyPdfPage = React.memo(function LazyPdfPage({
   pdfDoc,
   pageNumber,
   renderScale,
@@ -745,6 +877,8 @@ function LazyPdfPage({
   onLookupWord,
   activeHighlight,
   activeHighlightColor,
+  isBookmarked,
+  onToggleBookmark,
   onVisible,
   onBlocked,
 }: {
@@ -762,6 +896,8 @@ function LazyPdfPage({
   onLookupWord: (req: LookupRequest) => void;
   activeHighlight: HighlightRect | null;
   activeHighlightColor: NoteColor;
+  isBookmarked?: boolean;
+  onToggleBookmark?: (page: number) => void;
   onVisible: (p: number) => void;
   onBlocked: (reason?: string) => void;
 }) {
@@ -780,7 +916,7 @@ function LazyPdfPage({
           setShouldRender(entry.isIntersecting);
         }
       },
-      { rootMargin: isCompact ? '500px 0px' : '1100px 0px' }
+      { rootMargin: isCompact ? '400px 0px' : '850px 0px' }
     );
     renderObs.observe(el);
 
@@ -803,7 +939,15 @@ function LazyPdfPage({
   }, [pageNumber, onVisible, isCompact]);
 
   useEffect(() => {
-    if (!shouldRender || !pdfDoc || !canvasRef.current) return;
+    if (!shouldRender) {
+      if (canvasRef.current) {
+        canvasRef.current.width = 0;
+        canvasRef.current.height = 0;
+      }
+      setTextHits([]);
+      return;
+    }
+    if (!pdfDoc || !canvasRef.current) return;
     let cancelled = false;
     let renderTask: any = null;
     const timer = window.setTimeout(() => {
@@ -900,6 +1044,40 @@ function LazyPdfPage({
             onDragStart={(e) => e.preventDefault()}
             className="shadow-md rounded bg-white max-w-none block select-none"
           />
+          {onToggleBookmark && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleBookmark(pageNumber);
+              }}
+              title={
+                isBookmarked
+                  ? `Đã gấp góc đánh dấu trang ${pageNumber} (bấm để mở góc)`
+                  : `Gấp góc đánh dấu đang học ở trang ${pageNumber}`
+              }
+              aria-label={isBookmarked ? `Bỏ gấp trang ${pageNumber}` : `Gấp góc trang ${pageNumber}`}
+              className={`absolute top-0 right-0 z-20 p-0 border-0 bg-transparent cursor-pointer transition-all touch-manipulation ${
+                isBookmarked ? 'w-12 h-12 opacity-100' : 'w-9 h-9 opacity-25 hover:opacity-85'
+              }`}
+            >
+              <span
+                style={{
+                  borderWidth: isBookmarked ? '0 44px 44px 0' : '0 22px 22px 0',
+                  borderColor: `transparent ${darkMode ? '#262522' : '#F0ECE2'} transparent transparent`,
+                }}
+                className="absolute top-0 right-0 w-0 h-0 border-solid transition-all"
+              />
+              <span
+                style={{
+                  borderWidth: isBookmarked ? '44px 0 0 44px' : '22px 0 0 22px',
+                  borderColor: `transparent transparent transparent ${isBookmarked ? '#F59E0B' : '#E7DFC8'}`,
+                  boxShadow: isBookmarked ? '-3px 4px 10px rgba(0,0,0,0.26)' : '-2px 2px 5px rgba(0,0,0,0.14)',
+                }}
+                className="absolute top-0 right-0 w-0 h-0 border-solid transition-all"
+              />
+            </button>
+          )}
           {!noteMode && textHits.length > 0 && (
             <div className="absolute inset-0 pointer-events-none select-none overflow-hidden">
               {textHits.map((hit) => (
@@ -1013,7 +1191,7 @@ function LazyPdfPage({
       })}
     </div>
   );
-}
+});
 
 function StaticPdfViewer({
   pdfPath,
@@ -1031,6 +1209,8 @@ function StaticPdfViewer({
   activeLookupPage,
   activeHighlight,
   activeHighlightColor,
+  bookmarkedPage,
+  onToggleBookmark,
   onBlocked,
 }: {
   pdfPath: string;
@@ -1048,6 +1228,8 @@ function StaticPdfViewer({
   activeLookupPage?: number;
   activeHighlight: HighlightRect | null;
   activeHighlightColor: NoteColor;
+  bookmarkedPage?: number | null;
+  onToggleBookmark?: (page: number) => void;
   onBlocked: (reason?: string) => void;
 }) {
   const viewerRef = useRef<HTMLDivElement | null>(null);
@@ -1160,6 +1342,8 @@ function StaticPdfViewer({
             onLookupWord={onLookupWord}
             activeHighlight={activeLookupPage === pNum ? activeHighlight : null}
             activeHighlightColor={activeHighlightColor}
+            isBookmarked={bookmarkedPage === pNum}
+            onToggleBookmark={onToggleBookmark}
             onVisible={onPageChange}
             onBlocked={onBlocked}
           />
@@ -1167,6 +1351,31 @@ function StaticPdfViewer({
       })}
     </div>
   );
+}
+
+const HTML_BLOB_CACHE = new Map<string, string>();
+const HTML_BLOB_CACHE_MAX = 2;
+
+function getOrCreateHtmlBlobUrl(cacheKey: string, htmlContent: string): string {
+  const existing = HTML_BLOB_CACHE.get(cacheKey);
+  if (existing) {
+    HTML_BLOB_CACHE.delete(cacheKey);
+    HTML_BLOB_CACHE.set(cacheKey, existing);
+    return existing;
+  }
+  const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  HTML_BLOB_CACHE.set(cacheKey, url);
+  while (HTML_BLOB_CACHE.size > HTML_BLOB_CACHE_MAX) {
+    const oldestKey = HTML_BLOB_CACHE.keys().next().value;
+    if (!oldestKey) break;
+    const oldestUrl = HTML_BLOB_CACHE.get(oldestKey);
+    if (oldestUrl) {
+      try { URL.revokeObjectURL(oldestUrl); } catch {}
+    }
+    HTML_BLOB_CACHE.delete(oldestKey);
+  }
+  return url;
 }
 
 const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
@@ -1183,6 +1392,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   scrollSignal,
   activeHighlight,
   activeHighlightColor,
+  bookmarkedPage,
   onBlocked,
 }: {
   htmlPath: string;
@@ -1198,9 +1408,10 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   scrollSignal: number;
   activeHighlight: HighlightRect | null;
   activeHighlightColor: NoteColor;
+  bookmarkedPage: number | null;
   onBlocked: (reason?: string) => void;
 }) {
-  const [srcDoc, setSrcDoc] = useState<string>('');
+  const [blobUrl, setBlobUrl] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const darkModeRef = useRef(darkMode);
@@ -1208,9 +1419,19 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     setErrorMsg('');
-    setSrcDoc('');
+
+    const cached = HTML_BLOB_CACHE.get(htmlPath);
+    if (cached) {
+      HTML_BLOB_CACHE.delete(htmlPath);
+      HTML_BLOB_CACHE.set(htmlPath, cached);
+      setBlobUrl(cached);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setBlobUrl('');
 
     fetch(htmlPath)
       .then((res) => {
@@ -1219,7 +1440,9 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
       })
       .then((html) => {
         if (cancelled) return;
-        setSrcDoc(injectHtmlBridge(html, htmlPath, darkModeRef.current));
+        const injected = injectHtmlBridge(html, htmlPath, darkModeRef.current);
+        const url = getOrCreateHtmlBlobUrl(htmlPath, injected);
+        setBlobUrl(url);
         setLoading(false);
       })
       .catch((err: Error) => {
@@ -1272,6 +1495,13 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   }, [darkMode, loading, iframeRef]);
 
   useEffect(() => {
+    if (loading) return;
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SYNC_BOOKMARK', page: bookmarkedPage }, '*');
+    } catch {}
+  }, [bookmarkedPage, loading, iframeRef]);
+
+  useEffect(() => {
     if (scrollSignal === 0 || (scrollTargetPct === null && scrollTargetPage === null) || loading) return;
     const t = window.setTimeout(() => {
       try {
@@ -1312,15 +1542,178 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
             try {
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_THEME', darkMode }, '*');
+              iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SYNC_BOOKMARK', page: bookmarkedPage }, '*');
             } catch {}
           }}
           title={title}
-          srcDoc={srcDoc}
+          src={blobUrl}
           sandbox="allow-scripts allow-same-origin"
           className="w-full h-full block border-0 bg-transparent"
         />
       )}
     </div>
+  );
+});
+
+const AudioPlayerBar = React.memo(function AudioPlayerBar({
+  bookId,
+  tracks,
+  theme,
+  onBlocked,
+}: {
+  bookId: string;
+  tracks: AudioTrack[];
+  theme: { bgSurface: string; bgInput: string; accentBg: string; accentText: string; accentSoft: string };
+  onBlocked: (reason?: string) => void;
+}) {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [selectedAudioGroup, setSelectedAudioGroup] = useState('ALL');
+  const [trackIndex, setTrackIndex] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [isLooping, setIsLooping] = useState(false);
+  const [playerMinimized, setPlayerMinimized] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+  const [audioError, setAudioError] = useState('');
+
+  useEffect(() => {
+    setSelectedAudioGroup('ALL');
+    setTrackIndex(0);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setAudioError('');
+  }, [bookId]);
+
+  const audioGroups = useMemo(() => {
+    const groups: string[] = [];
+    for (const t of tracks) {
+      if (t.group && !groups.includes(t.group)) groups.push(t.group);
+    }
+    return groups;
+  }, [tracks]);
+
+  const visibleTracks = useMemo(() => {
+    return selectedAudioGroup === 'ALL' ? tracks : tracks.filter((t) => t.group === selectedAudioGroup);
+  }, [tracks, selectedAudioGroup]);
+
+  const currentTrack = visibleTracks[trackIndex] || visibleTracks[0] || null;
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackRate;
+      audioRef.current.loop = isLooping;
+    }
+  }, [playbackRate, isLooping, currentTrack?.audioPath]);
+
+  const togglePlay = () => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack) return;
+    if (isPlaying) {
+      audio.pause();
+      setIsPlaying(false);
+    } else {
+      audio.play().then(() => setIsPlaying(true)).catch(() => setAudioError('Không thể phát tệp âm thanh này.'));
+    }
+  };
+
+  const seekBy = (delta: number) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const next = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + delta));
+    audio.currentTime = next;
+    setCurrentTime(next);
+  };
+
+  if (!currentTrack) return null;
+
+  return (
+    <footer className={`shrink-0 safe-bottom border-t shadow-lg z-20 ${theme.bgSurface}`}>
+      <audio
+        ref={audioRef}
+        src={currentTrack.audioPath}
+        playsInline
+        preload="metadata"
+        controlsList="nodownload noplaybackrate"
+        onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
+        onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration || 0); setAudioError(''); }}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onError={() => setAudioError('Không thể tải tệp âm thanh này.')}
+        onEnded={() => { if (!isLooping) setIsPlaying(false); }}
+      />
+      {playerMinimized ? (
+        <div className="px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <button type="button" onClick={togglePlay} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 touch-manipulation ${theme.accentBg}`}>
+              {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+            </button>
+            <span className="truncate font-medium">
+              {currentTrack.group ? `${currentTrack.group} · ${currentTrack.title}` : currentTrack.title}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="font-mono text-[11px] opacity-70">{formatTime(currentTime)}</span>
+            <button type="button" onClick={() => setPlayerMinimized(false)} className="p-1.5 rounded-lg border touch-manipulation" aria-label="Mở rộng trình phát">
+              <ChevronUp className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="max-w-4xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 space-y-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap sm:flex-nowrap">
+              <Volume2 className={`w-4 h-4 shrink-0 hidden sm:block ${theme.accentText}`} />
+              {audioGroups.length > 0 && (
+                <select
+                  value={selectedAudioGroup}
+                  onChange={(e) => { setSelectedAudioGroup(e.target.value); setTrackIndex(0); setIsPlaying(false); setAudioError(''); }}
+                  className={`rounded border px-2 py-1 text-xs max-w-[125px] sm:max-w-[150px] ${theme.bgInput}`}
+                >
+                  <option value="ALL">Tất cả ({tracks.length})</option>
+                  {audioGroups.map((g) => <option key={g} value={g}>{g}</option>)}
+                </select>
+              )}
+              <div className="flex items-center gap-1 min-w-0 flex-1">
+                <button type="button" disabled={trackIndex <= 0} onClick={() => { setTrackIndex((i) => Math.max(0, i - 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipBack className="w-3.5 h-3.5" /></button>
+                <select
+                  value={trackIndex}
+                  onChange={(e) => { setTrackIndex(Number(e.target.value)); setIsPlaying(false); setAudioError(''); }}
+                  className={`rounded border px-2 py-1 text-xs min-w-0 flex-1 sm:max-w-[220px] truncate ${theme.bgInput}`}
+                >
+                  {visibleTracks.map((t, idx) => <option key={t.id} value={idx}>{t.group && selectedAudioGroup === 'ALL' ? `${t.group} · ${t.title}` : t.title}</option>)}
+                </select>
+                <button type="button" disabled={trackIndex >= visibleTracks.length - 1} onClick={() => { setTrackIndex((i) => Math.min(visibleTracks.length - 1, i + 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipForward className="w-3.5 h-3.5" /></button>
+              </div>
+            </div>
+            <button type="button" onClick={() => setPlayerMinimized(true)} className="p-1.5 rounded-lg border shrink-0 touch-manipulation" aria-label="Thu gọn trình phát"><ChevronDown className="w-4 h-4" /></button>
+          </div>
+          {audioError && <p className="text-[11px] text-amber-600">{audioError}</p>}
+          <div className="flex items-center gap-2 text-[11px] font-mono">
+            <span className="w-10 text-right">{formatTime(currentTime)}</span>
+            <input type="range" min={0} max={duration || 1} step={0.1} value={currentTime} onChange={(e) => { if (audioRef.current) audioRef.current.currentTime = Number(e.target.value); setCurrentTime(Number(e.target.value)); }} className="flex-1 accent-[#2B5B84] h-2 touch-manipulation" />
+            <span className="w-10">{formatTime(duration)}</span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => seekBy(-10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">-10s</button>
+              <button type="button" onClick={() => seekBy(-5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation"><RotateCcw className="w-3 h-3" />5s</button>
+              <button type="button" onClick={togglePlay} className={`w-9 h-9 rounded-full flex items-center justify-center mx-1 touch-manipulation ${theme.accentBg}`}>{isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}</button>
+              <button type="button" onClick={() => seekBy(5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation">5s<RotateCw className="w-3 h-3" /></button>
+              <button type="button" onClick={() => seekBy(10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">+10s</button>
+            </div>
+            <div className="flex items-center gap-1 text-[11px]">
+              {[0.75, 1, 1.25, 1.5].map((r) => (
+                <button key={r} type="button" onClick={() => setPlaybackRate(r)} className={`px-2 py-1 sm:py-0.5 rounded border touch-manipulation ${playbackRate === r ? theme.accentSoft : ''}`}>{r}x</button>
+              ))}
+              <button type="button" onClick={() => setIsLooping((l) => !l)} className={`p-1.5 rounded border touch-manipulation ${isLooping ? theme.accentSoft : ''}`} aria-label="Lặp lại"><Repeat className="w-3.5 h-3.5" /></button>
+            </div>
+          </div>
+        </div>
+      )}
+    </footer>
   );
 });
 
@@ -1391,25 +1784,12 @@ export default function App() {
     message: '',
   });
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
   const readerMainRef = useRef<HTMLElement | null>(null);
   const htmlIframeRef = useRef<HTMLIFrameElement>(null);
   const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
   const zoomRef = useRef<number>(100);
   const toastTimerRef = useRef<number | null>(null);
   const syncTimerRef = useRef<number | null>(null);
-
-  const [selectedAudioGroup, setSelectedAudioGroup] = useState('ALL');
-  const [trackIndex, setTrackIndex] = useState(0);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [playbackRate, setPlaybackRate] = useState(1);
-  const [isLooping, setIsLooping] = useState(false);
-  const [playerMinimized, setPlayerMinimized] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 640 : false
-  );
-  const [audioError, setAudioError] = useState('');
 
   const activeBook = useMemo(() => allBooks.find((b) => b.id === activeBookId) || allBooks[0], [allBooks, activeBookId]);
   const activeVolume = useMemo(() => CURRICULUM_DATA.find((v) => v.id === activeBook?.volumeId) || CURRICULUM_DATA[0], [activeBook]);
@@ -1439,10 +1819,10 @@ export default function App() {
   }, []);
 
   // Refs to access latest book/notes inside iframe postMessage listener
-  const latestStateRef = useRef({ activeBook, activeVolume, notes });
+  const latestStateRef = useRef({ activeBook, activeVolume, notes, currentUser });
   useEffect(() => {
-    latestStateRef.current = { activeBook, activeVolume, notes };
-  }, [activeBook, activeVolume, notes]);
+    latestStateRef.current = { activeBook, activeVolume, notes, currentUser };
+  }, [activeBook, activeVolume, notes, currentUser]);
 
   // Global anti-screenshot, anti-print, anti-save, anti-devtools & iframe note messages
   useEffect(() => {
@@ -1541,6 +1921,42 @@ export default function App() {
         setLookupQuery(d.word);
         setLookupTab('word');
         setOnlineTranslation(null);
+      } else if (d.type === 'DUONGDAI_HTML_TOGGLE_BOOKMARK' && typeof d.page === 'number') {
+        const curBook = latestStateRef.current.activeBook;
+        if (curBook) {
+          const bmKey = `__bm:${curBook.id}`;
+          const tsKey = `__bm_ts:${curBook.id}`;
+          setProgress((prev) => {
+            const already = prev.pdfPages[bmKey] === d.page;
+            const nextPdfPages = { ...prev.pdfPages };
+            if (already) {
+              delete nextPdfPages[bmKey];
+              delete nextPdfPages[tsKey];
+            } else {
+              nextPdfPages[bmKey] = d.page;
+              nextPdfPages[tsKey] = Date.now();
+            }
+            const next: UserProgress = { ...prev, pdfPages: nextPdfPages };
+            const u = latestStateRef.current.currentUser;
+            if (u) {
+              safeStorageSet(STORAGE_KEYS.PROGRESS_PREFIX + u.id, next);
+              if (supabase) {
+                supabase.from('user_progress').upsert(
+                  {
+                    user_id: u.id,
+                    completed_ids: next.completedIds,
+                    last_book_id: next.lastBookId,
+                    last_view_format: next.lastViewFormat,
+                    pdf_pages: next.pdfPages,
+                    updated_at: new Date().toISOString(),
+                  },
+                  { onConflict: 'user_id' }
+                );
+              }
+            }
+            return next;
+          });
+        }
       }
     };
 
@@ -1594,18 +2010,7 @@ export default function App() {
     };
   }, []);
 
-  const audioGroups = useMemo(() => {
-    const groups: string[] = [];
-    for (const t of activeBook?.audioTracks || []) {
-      if (t.group && !groups.includes(t.group)) groups.push(t.group);
-    }
-    return groups;
-  }, [activeBook]);
-  const visibleTracks = useMemo(() => {
-    const all = activeBook?.audioTracks || [];
-    return selectedAudioGroup === 'ALL' ? all : all.filter((t) => t.group === selectedAudioGroup);
-  }, [activeBook, selectedAudioGroup]);
-  const currentTrack = visibleTracks[trackIndex] || visibleTracks[0] || null;
+
 
   // Load user progress & private notes from Supabase (or per-user localStorage fallback)
   useEffect(() => {
@@ -2170,47 +2575,16 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.playbackRate = playbackRate;
-      audioRef.current.loop = isLooping;
-    }
-  }, [playbackRate, isLooping, currentTrack?.audioPath]);
-
   const selectBook = (book: BookItem) => {
     const nextFmt: 'html' | 'pdf' = book.htmlPath ? 'html' : 'pdf';
     setActiveBookId(book.id);
     setViewFormat(nextFmt);
-    setSelectedAudioGroup('ALL');
-    setTrackIndex(0);
-    setIsPlaying(false);
-    setCurrentTime(0);
-    setAudioError('');
     const savedPage = progress.pdfPages[book.id] || 1;
     setPdfPage(savedPage);
     setPageInput(String(savedPage));
     setPdfNumPages(1);
     setMobileDrawerOpen(false);
     updateProgress((p) => ({ ...p, lastBookId: book.id, lastViewFormat: nextFmt }));
-  };
-
-  const togglePlay = () => {
-    const audio = audioRef.current;
-    if (!audio || !currentTrack) return;
-    if (isPlaying) {
-      audio.pause();
-      setIsPlaying(false);
-    } else {
-      audio.play().then(() => setIsPlaying(true)).catch(() => setAudioError('Không thể phát tệp âm thanh này.'));
-    }
-  };
-
-  const seekBy = (delta: number) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    const next = Math.max(0, Math.min(audio.duration || 0, audio.currentTime + delta));
-    audio.currentTime = next;
-    setCurrentTime(next);
   };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -2283,6 +2657,43 @@ export default function App() {
     () => notes.filter((n) => n.bookId === activeBook?.id && n.format === 'html'),
     [notes, activeBook?.id]
   );
+
+  const currentBookmarkedPage = activeBook ? (progress.pdfPages[`__bm:${activeBook.id}`] || null) : null;
+  const currentBookmarkTs = activeBook ? (progress.pdfPages[`__bm_ts:${activeBook.id}`] || null) : null;
+
+  const togglePageBookmark = useCallback(
+    (pageNum: number) => {
+      if (!activeBook) return;
+      const bmKey = `__bm:${activeBook.id}`;
+      const tsKey = `__bm_ts:${activeBook.id}`;
+      updateProgress((prev) => {
+        const nextPdfPages = { ...prev.pdfPages };
+        if (nextPdfPages[bmKey] === pageNum) {
+          delete nextPdfPages[bmKey];
+          delete nextPdfPages[tsKey];
+        } else {
+          nextPdfPages[bmKey] = pageNum;
+          nextPdfPages[tsKey] = Date.now();
+        }
+        return { ...prev, pdfPages: nextPdfPages };
+      });
+    },
+    [activeBook, updateProgress]
+  );
+
+  const jumpToBookmarkedPage = useCallback(() => {
+    if (!currentBookmarkedPage) return;
+    if (viewFormat === 'html' && activeBook?.htmlPath) {
+      setHtmlScrollPage(currentBookmarkedPage);
+      setHtmlScrollPct(null);
+      setHtmlScrollSignal((s) => s + 1);
+    } else if (activeBook?.pdfPath) {
+      setPdfPage(currentBookmarkedPage);
+      setPageInput(String(currentBookmarkedPage));
+      setJumpTarget(currentBookmarkedPage);
+      setJumpSignal((s) => s + 1);
+    }
+  }, [currentBookmarkedPage, viewFormat, activeBook]);
 
   if (authChecking) {
     return (
@@ -2400,9 +2811,16 @@ export default function App() {
                             {done ? <CheckCircle2 className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-emerald-600 shrink-0 mt-0.5" /> : <Circle className={`w-4 h-4 sm:w-3.5 sm:h-3.5 shrink-0 mt-0.5 ${theme.textMuted}`} />}
                             <div className="min-w-0">
                               <div className="truncate font-medium">{book.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập'}</div>
-                              {book.audioTracks.length > 0 && (
-                                <div className="flex gap-1 mt-0.5">
-                                  <span className={`text-[10px] inline-flex items-center gap-0.5 ${theme.textMuted}`}><Headphones className="w-2.5 h-2.5" />{book.audioTracks.length}</span>
+                              {(book.audioTracks.length > 0 || Boolean(progress.pdfPages[`__bm:${book.id}`])) && (
+                                <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                                  {book.audioTracks.length > 0 && (
+                                    <span className={`text-[10px] inline-flex items-center gap-0.5 ${theme.textMuted}`}><Headphones className="w-2.5 h-2.5" />{book.audioTracks.length}</span>
+                                  )}
+                                  {progress.pdfPages[`__bm:${book.id}`] && (
+                                    <span className="text-[10px] inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400 font-medium">
+                                      <Bookmark className="w-2.5 h-2.5 fill-current" />Tr. {progress.pdfPages[`__bm:${book.id}`]}
+                                    </span>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -2908,6 +3326,34 @@ export default function App() {
                       <Languages className="w-3.5 h-3.5" />
                       <span>Tra từ</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        try {
+                          htmlIframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_TOGGLE_BOOKMARK_CURRENT' }, '*');
+                        } catch {}
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${theme.bgSurface}`}
+                      title="Gấp góc đánh dấu trang đang xem (hoặc bấm trực tiếp vào góc trên bên phải mỗi trang)"
+                    >
+                      <Bookmark className={`w-3.5 h-3.5 ${currentBookmarkedPage ? 'text-amber-500' : ''}`} />
+                      <span>Gấp trang</span>
+                    </button>
+                    {currentBookmarkedPage && (
+                      <button
+                        type="button"
+                        onClick={jumpToBookmarkedPage}
+                        className="px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/25 touch-manipulation"
+                        title={
+                          currentBookmarkTs
+                            ? `Mở lại trang đã gấp (lưu lúc ${new Date(currentBookmarkTs).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })})`
+                            : `Nhảy tới trang đã gấp (Trang ${currentBookmarkedPage})`
+                        }
+                      >
+                        <Bookmark className="w-3 h-3 fill-current" />
+                        <span>Tr. {currentBookmarkedPage}</span>
+                      </button>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
                     <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className={`p-1.5 sm:p-1 border rounded touch-manipulation ${theme.bgSurface}`} aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
@@ -2929,6 +3375,7 @@ export default function App() {
                   scrollSignal={htmlScrollSignal}
                   activeHighlight={lookupReq?.format === 'html' ? (lookupReq.highlightRect || null) : null}
                   activeHighlightColor={highlightColor}
+                  bookmarkedPage={currentBookmarkedPage}
                   onBlocked={showBlockedNotice}
                 />
               </div>
@@ -2955,6 +3402,30 @@ export default function App() {
                         <Languages className="w-3.5 h-3.5" />
                         <span>Tra từ</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => togglePageBookmark(pdfPage)}
+                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 touch-manipulation ${
+                          currentBookmarkedPage === pdfPage
+                            ? 'bg-amber-500 text-white border-amber-600'
+                            : theme.bgSidebar
+                        }`}
+                        title="Gấp góc đánh dấu trang đang học (hoặc bấm trực tiếp vào góc trên bên phải trang)"
+                      >
+                        <Bookmark className={`w-3.5 h-3.5 ${currentBookmarkedPage === pdfPage ? 'fill-current' : ''}`} />
+                        <span>{currentBookmarkedPage === pdfPage ? 'Đã gấp' : 'Gấp trang'}</span>
+                      </button>
+                      {currentBookmarkedPage && currentBookmarkedPage !== pdfPage && (
+                        <button
+                          type="button"
+                          onClick={jumpToBookmarkedPage}
+                          className="px-2 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/25 touch-manipulation"
+                          title={`Nhảy tới trang đã gấp (Trang ${currentBookmarkedPage})`}
+                        >
+                          <Bookmark className="w-3 h-3 fill-current" />
+                          <span>Tr. {currentBookmarkedPage}</span>
+                        </button>
+                      )}
                       <span className="hidden md:flex text-xs font-medium items-center gap-1.5 truncate max-w-[180px]">
                         <FileText className="w-4 h-4 text-amber-600 shrink-0" />
                         {activeBook.titleVi}
@@ -3002,6 +3473,8 @@ export default function App() {
                     activeLookupPage={lookupReq?.format === 'pdf' ? lookupReq.page : undefined}
                     activeHighlight={lookupReq?.format === 'pdf' ? (lookupReq.highlightRect || null) : null}
                     activeHighlightColor={highlightColor}
+                    bookmarkedPage={currentBookmarkedPage}
+                    onToggleBookmark={togglePageBookmark}
                     onBlocked={showBlockedNotice}
                     onNumPages={setPdfNumPages}
                     onPageChange={(p) => {
@@ -3021,90 +3494,13 @@ export default function App() {
             )}
           </main>
 
-          {currentTrack && (
-            <footer className={`shrink-0 safe-bottom border-t shadow-lg z-20 ${theme.bgSurface}`}>
-              <audio
-                ref={audioRef}
-                src={currentTrack.audioPath}
-                playsInline
-                preload="metadata"
-                controlsList="nodownload noplaybackrate"
-                onContextMenu={(e) => { e.preventDefault(); showBlockedNotice('general'); }}
-                onLoadedMetadata={(e) => { setDuration(e.currentTarget.duration || 0); setAudioError(''); }}
-                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                onError={() => setAudioError('Không thể tải tệp âm thanh này.')}
-                onEnded={() => { if (!isLooping) setIsPlaying(false); }}
-              />
-              {playerMinimized ? (
-                <div className="px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <button type="button" onClick={togglePlay} className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 touch-manipulation ${theme.accentBg}`}>
-                      {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
-                    </button>
-                    <span className="truncate font-medium">
-                      {currentTrack.group ? `${currentTrack.group} · ${currentTrack.title}` : currentTrack.title}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="font-mono text-[11px] opacity-70">{formatTime(currentTime)}</span>
-                    <button type="button" onClick={() => setPlayerMinimized(false)} className="p-1.5 rounded-lg border touch-manipulation" aria-label="Mở rộng trình phát">
-                      <ChevronUp className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="max-w-4xl mx-auto px-3 sm:px-4 py-2.5 sm:py-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap sm:flex-nowrap">
-                      <Volume2 className={`w-4 h-4 shrink-0 hidden sm:block ${theme.accentText}`} />
-                      {audioGroups.length > 0 && (
-                        <select
-                          value={selectedAudioGroup}
-                          onChange={(e) => { setSelectedAudioGroup(e.target.value); setTrackIndex(0); setIsPlaying(false); setAudioError(''); }}
-                          className={`rounded border px-2 py-1 text-xs max-w-[125px] sm:max-w-[150px] ${theme.bgInput}`}
-                        >
-                          <option value="ALL">Tất cả ({activeBook.audioTracks.length})</option>
-                          {audioGroups.map((g) => <option key={g} value={g}>{g}</option>)}
-                        </select>
-                      )}
-                      <div className="flex items-center gap-1 min-w-0 flex-1">
-                        <button type="button" disabled={trackIndex <= 0} onClick={() => { setTrackIndex((i) => Math.max(0, i - 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipBack className="w-3.5 h-3.5" /></button>
-                        <select
-                          value={trackIndex}
-                          onChange={(e) => { setTrackIndex(Number(e.target.value)); setIsPlaying(false); setAudioError(''); }}
-                          className={`rounded border px-2 py-1 text-xs min-w-0 flex-1 sm:max-w-[220px] truncate ${theme.bgInput}`}
-                        >
-                          {visibleTracks.map((t, idx) => <option key={t.id} value={idx}>{t.group && selectedAudioGroup === 'ALL' ? `${t.group} · ${t.title}` : t.title}</option>)}
-                        </select>
-                        <button type="button" disabled={trackIndex >= visibleTracks.length - 1} onClick={() => { setTrackIndex((i) => Math.min(visibleTracks.length - 1, i + 1)); setIsPlaying(false); setAudioError(''); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 shrink-0 touch-manipulation"><SkipForward className="w-3.5 h-3.5" /></button>
-                      </div>
-                    </div>
-                    <button type="button" onClick={() => setPlayerMinimized(true)} className="p-1.5 rounded-lg border shrink-0 touch-manipulation" aria-label="Thu gọn trình phát"><ChevronDown className="w-4 h-4" /></button>
-                  </div>
-                  {audioError && <p className="text-[11px] text-amber-600">{audioError}</p>}
-                  <div className="flex items-center gap-2 text-[11px] font-mono">
-                    <span className="w-10 text-right">{formatTime(currentTime)}</span>
-                    <input type="range" min={0} max={duration || 1} step={0.1} value={currentTime} onChange={(e) => { if (audioRef.current) audioRef.current.currentTime = Number(e.target.value); setCurrentTime(Number(e.target.value)); }} className="flex-1 accent-[#2B5B84] h-2 touch-manipulation" />
-                    <span className="w-10">{formatTime(duration)}</span>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1">
-                      <button type="button" onClick={() => seekBy(-10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">-10s</button>
-                      <button type="button" onClick={() => seekBy(-5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation"><RotateCcw className="w-3 h-3" />5s</button>
-                      <button type="button" onClick={togglePlay} className={`w-9 h-9 rounded-full flex items-center justify-center mx-1 touch-manipulation ${theme.accentBg}`}>{isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}</button>
-                      <button type="button" onClick={() => seekBy(5)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] inline-flex items-center gap-0.5 touch-manipulation">5s<RotateCw className="w-3 h-3" /></button>
-                      <button type="button" onClick={() => seekBy(10)} className="px-2 py-1.5 sm:py-1 border rounded text-[11px] touch-manipulation">+10s</button>
-                    </div>
-                    <div className="flex items-center gap-1 text-[11px]">
-                      {[0.75, 1, 1.25, 1.5].map((r) => (
-                        <button key={r} type="button" onClick={() => setPlaybackRate(r)} className={`px-2 py-1 sm:py-0.5 rounded border touch-manipulation ${playbackRate === r ? theme.accentSoft : ''}`}>{r}x</button>
-                      ))}
-                      <button type="button" onClick={() => setIsLooping((l) => !l)} className={`p-1.5 rounded border touch-manipulation ${isLooping ? theme.accentSoft : ''}`} aria-label="Lặp lại"><Repeat className="w-3.5 h-3.5" /></button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </footer>
+          {activeBook && activeBook.audioTracks.length > 0 && (
+            <AudioPlayerBar
+              bookId={activeBook.id}
+              tracks={activeBook.audioTracks}
+              theme={theme}
+              onBlocked={showBlockedNotice}
+            />
           )}
         </div>
       </div>
