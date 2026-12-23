@@ -161,9 +161,10 @@ function formatShortDate(iso: string): string {
   }
 }
 
-function injectHtmlBridge(rawHtml: string, sourceUrl: string): string {
+function injectHtmlBridge(rawHtml: string, sourceUrl: string, initialDarkMode = false): string {
   const baseHref = sourceUrl.replace(/[^/]*$/, '');
-  const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(rawHtml);
+  const cleanedHtml = rawHtml.replace(/<meta[^>]+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '');
+  const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(cleanedHtml);
   const viewportMeta = hasViewport
     ? ''
     : '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />';
@@ -172,6 +173,23 @@ function injectHtmlBridge(rawHtml: string, sourceUrl: string): string {
 ${viewportMeta}
 <base href="${baseHref.replace(/"/g, '&quot;')}" />
 <style id="duongdai-protect-css">
+  :root {
+    --dd-app-bg: ${initialDarkMode ? '#1A1918' : '#FAF8F4'};
+    --dd-scroll-thumb: ${initialDarkMode ? 'rgba(168, 162, 152, 0.28)' : 'rgba(110, 104, 95, 0.30)'};
+    --dd-scroll-thumb-hover: ${initialDarkMode ? 'rgba(168, 162, 152, 0.48)' : 'rgba(110, 104, 95, 0.50)'};
+  }
+  html.dd-dark {
+    --dd-app-bg: #1A1918;
+    --dd-scroll-thumb: rgba(168, 162, 152, 0.28);
+    --dd-scroll-thumb-hover: rgba(168, 162, 152, 0.48);
+    color-scheme: dark;
+  }
+  html.dd-light {
+    --dd-app-bg: #FAF8F4;
+    --dd-scroll-thumb: rgba(110, 104, 95, 0.30);
+    --dd-scroll-thumb-hover: rgba(110, 104, 95, 0.50);
+    color-scheme: light;
+  }
   html, body {
     position: relative;
     -webkit-user-select: none !important;
@@ -179,6 +197,53 @@ ${viewportMeta}
     -ms-user-select: none !important;
     user-select: none !important;
     -webkit-touch-callout: none !important;
+  }
+  /* Hòa nền ngoài trang sách vào nền web, giữ nguyên 100% bố cục và nội dung bên trong từng trang sách (.pdf-page) */
+  html.dd-has-pages,
+  html.dd-has-pages body {
+    background: var(--dd-app-bg) !important;
+    background-color: var(--dd-app-bg) !important;
+    margin: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+    box-sizing: border-box !important;
+  }
+  html.dd-has-pages body {
+    padding: 20px 16px 40px !important;
+  }
+  html.dd-has-pages .pdf-page,
+  html.dd-has-pages section[data-page] {
+    margin-left: auto !important;
+    margin-right: auto !important;
+  }
+  html.dd-dark.dd-has-pages .pdf-page,
+  html.dd-dark.dd-has-pages section[data-page] {
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45) !important;
+  }
+  html:not(.dd-has-pages),
+  html:not(.dd-has-pages) body {
+    background: var(--dd-app-bg) !important;
+    background-color: var(--dd-app-bg) !important;
+  }
+  html.dd-dark:not(.dd-has-pages) body {
+    color: #E6E2DA;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--dd-scroll-thumb);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--dd-scroll-thumb-hover);
+    background-clip: content-box;
   }
   body.dd-note-mode {
     cursor: crosshair !important;
@@ -265,12 +330,40 @@ ${viewportMeta}
       emerald: 'rgba(5, 150, 105, 0.85)',
       rose: 'rgba(225, 29, 72, 0.85)'
     };
-    var CJK_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/;
-    var SENT_BREAK = /[。！？!?\n；;]/;
-    var HL_RE = /\n?\[hl:([0-9.]+),([0-9.]+)(px)?\]\s*$/;
+    var CJK_RE = /[\\u3400-\\u9FFF\\uF900-\\uFAFF]/;
+    var SENT_BREAK = /[。！？!?\\n；;]/;
+    var HL_RE = /\\n?\\[hl:([0-9.]+),([0-9.]+)(px)?\\]\\s*$/;
 
     window.__ddNoteMode = false;
     window.__ddZoom = 1;
+
+    function applyTheme(isDark) {
+      var root = document.documentElement;
+      if (!root) return;
+      root.classList.toggle('dd-dark', Boolean(isDark));
+      root.classList.toggle('dd-light', !isDark);
+    }
+
+    function syncBookCanvas() {
+      var firstPage = document.querySelector('.pdf-page, section[data-page]');
+      if (firstPage && document.documentElement) {
+        document.documentElement.classList.add('dd-has-pages');
+        var p = firstPage.parentElement;
+        while (p && p !== document.body && p !== document.documentElement) {
+          p.style.setProperty('background', 'transparent', 'important');
+          p.style.setProperty('background-color', 'transparent', 'important');
+          p.style.setProperty('max-width', 'none', 'important');
+          p = p.parentElement;
+        }
+      }
+    }
+
+    applyTheme(${initialDarkMode ? 'true' : 'false'});
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', syncBookCanvas, { once: true });
+    } else {
+      syncBookCanvas();
+    }
 
     function notifyBlocked(reason) {
       try { window.parent.postMessage({ type: 'DUONGDAI_BLOCKED_ACTION', reason: reason || 'general' }, '*'); } catch (e) {}
@@ -394,6 +487,8 @@ ${viewportMeta}
             document.documentElement.style.zoom = String(targetZ);
           }
         }, 60);
+      } else if (d.type === 'DUONGDAI_SET_THEME' && typeof d.darkMode === 'boolean') {
+        applyTheme(d.darkMode);
       } else if (d.type === 'DUONGDAI_SCROLL_TO_PCT' && typeof d.yPct === 'number') {
         var docH = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
         var targetY = Math.max(0, (d.yPct / 100) * docH - window.innerHeight * 0.35);
@@ -542,13 +637,13 @@ ${viewportMeta}
   })();
 </script>`;
 
-  if (/<head[^>]*>/i.test(rawHtml)) {
-    return rawHtml.replace(/<head([^>]*)>/i, `<head$1>${bridgeHead}`);
+  if (/<head[^>]*>/i.test(cleanedHtml)) {
+    return cleanedHtml.replace(/<head([^>]*)>/i, `<head$1>${bridgeHead}`);
   }
-  if (/<html[^>]*>/i.test(rawHtml)) {
-    return rawHtml.replace(/<html([^>]*)>/i, `<html$1><head>${bridgeHead}</head>`);
+  if (/<html[^>]*>/i.test(cleanedHtml)) {
+    return cleanedHtml.replace(/<html([^>]*)>/i, `<html$1><head>${bridgeHead}</head>`);
   }
-  return `<!doctype html><html><head>${bridgeHead}</head><body>${rawHtml}</body></html>`;
+  return `<!doctype html><html><head>${bridgeHead}</head><body>${cleanedHtml}</body></html>`;
 }
 
 let pdfJsLoadPromise: Promise<any> | null = null;
@@ -1046,6 +1141,8 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   const [srcDoc, setSrcDoc] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const darkModeRef = useRef(darkMode);
+  darkModeRef.current = darkMode;
 
   useEffect(() => {
     let cancelled = false;
@@ -1060,7 +1157,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
       })
       .then((html) => {
         if (cancelled) return;
-        setSrcDoc(injectHtmlBridge(html, htmlPath));
+        setSrcDoc(injectHtmlBridge(html, htmlPath, darkModeRef.current));
         setLoading(false);
       })
       .catch((err: Error) => {
@@ -1105,6 +1202,13 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
   }, [zoom, loading, iframeRef]);
 
   useEffect(() => {
+    if (loading) return;
+    try {
+      iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_THEME', darkMode }, '*');
+    } catch {}
+  }, [darkMode, loading, iframeRef]);
+
+  useEffect(() => {
     if (scrollSignal === 0 || scrollTargetPct === null || loading) return;
     const t = window.setTimeout(() => {
       try {
@@ -1119,38 +1223,39 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
 
   if (errorMsg) {
     return (
-      <div className={`p-6 sm:p-8 rounded-xl border text-center text-sm space-y-2 ${darkMode ? 'bg-[#252422] border-[#353330]' : 'bg-white border-[#E6DFD3]'}`}>
-        <p className="font-medium text-amber-600 dark:text-amber-400">{errorMsg}</p>
+      <div className={`flex-1 w-full flex items-center justify-center p-6 sm:p-8 text-center text-sm ${darkMode ? 'bg-[#1A1918]' : 'bg-[#FAF8F4]'}`}>
+        <div className={`max-w-md p-6 rounded-xl border space-y-2 ${darkMode ? 'bg-[#252422] border-[#353330]' : 'bg-white border-[#E6DFD3]'}`}>
+          <p className="font-medium text-amber-600 dark:text-amber-400">{errorMsg}</p>
+        </div>
       </div>
     );
   }
 
   return (
     <div
-      className="relative protected-content rounded-xl border overflow-hidden bg-white"
+      className={`relative flex-1 w-full h-full min-h-0 protected-content overflow-hidden ${darkMode ? 'bg-[#1A1918]' : 'bg-[#FAF8F4]'}`}
       onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
     >
       {loading ? (
-        <div className={`h-[64dvh] sm:h-[76dvh] flex items-center justify-center text-xs ${darkMode ? 'bg-[#262522] text-[#A8A298]' : 'bg-[#F0ECE2] text-[#6E685F]'}`}>
+        <div className={`w-full h-full flex items-center justify-center text-xs ${darkMode ? 'bg-[#1A1918] text-[#A8A298]' : 'bg-[#FAF8F4] text-[#6E685F]'}`}>
           Đang tải tài liệu HTML...
         </div>
       ) : (
-        <div className="ios-scroll overflow-auto h-[66dvh] sm:h-[78dvh] w-full">
-          <iframe
-            ref={iframeRef}
-            onLoad={() => {
-              onLoad();
-              syncOverlayToIframe();
-              try {
-                iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
-              } catch {}
-            }}
-            title={title}
-            srcDoc={srcDoc}
-            sandbox="allow-scripts allow-same-origin"
-            className="w-full h-full min-h-[66dvh] sm:min-h-[78dvh] bg-white block border-0"
-          />
-        </div>
+        <iframe
+          ref={iframeRef}
+          onLoad={() => {
+            onLoad();
+            syncOverlayToIframe();
+            try {
+              iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
+              iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_THEME', darkMode }, '*');
+            } catch {}
+          }}
+          title={title}
+          srcDoc={srcDoc}
+          sandbox="allow-scripts allow-same-origin"
+          className="w-full h-full block border-0 bg-transparent"
+        />
       )}
     </div>
   );
@@ -1217,7 +1322,7 @@ export default function App() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const readerMainRef = useRef<HTMLElement | null>(null);
-  const htmlIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const htmlIframeRef = useRef<HTMLIFrameElement>(null);
   const pinchRef = useRef<{ dist: number; startZoom: number } | null>(null);
   const zoomRef = useRef<number>(100);
   const toastTimerRef = useRef<number | null>(null);
@@ -2550,54 +2655,59 @@ export default function App() {
               e.preventDefault();
               showBlockedNotice('general');
             }}
-            className={`flex-1 overflow-y-auto ios-scroll p-2.5 sm:p-6 protected-content transition ${privacyShield.active ? 'blur-xl select-none' : ''}`}
+            className={`flex-1 min-h-0 protected-content transition ${
+              viewFormat === 'html' && activeBook?.htmlPath
+                ? 'flex flex-col overflow-hidden p-0'
+                : 'overflow-y-auto ios-scroll p-2.5 sm:p-6'
+            } ${privacyShield.active ? 'blur-xl select-none' : ''}`}
           >
-            <div className="max-w-5xl mx-auto space-y-3 sm:space-y-4">
-              {viewFormat === 'html' && activeBook?.htmlPath ? (
-                <>
-                  <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => setNoteMode((m) => !m)}
-                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${noteMode ? 'bg-amber-500 text-white border-amber-600' : theme.bgSidebar}`}
-                      >
-                        <StickyNote className="w-3.5 h-3.5" />
-                        <span>{noteMode ? 'Đang ghim: chạm vào trang' : 'Ghi chú'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={openManualLookup}
-                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${theme.bgSidebar}`}
-                        title="Tra từ Hán–Việt nhanh (hoặc chạm trực tiếp vào chữ Hán trên trang)"
-                      >
-                        <Languages className="w-3.5 h-3.5" />
-                        <span>Tra từ</span>
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
-                      <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
-                      <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
-                      <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-3.5 h-3.5" /></button>
-                    </div>
+            {viewFormat === 'html' && activeBook?.htmlPath ? (
+              <div className="flex-1 flex flex-col w-full h-full min-h-0">
+                <div className={`shrink-0 z-10 px-3 sm:px-5 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 ${theme.bgSidebar}`}>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setNoteMode((m) => !m)}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${noteMode ? 'bg-amber-500 text-white border-amber-600' : theme.bgSurface}`}
+                    >
+                      <StickyNote className="w-3.5 h-3.5" />
+                      <span>{noteMode ? 'Đang ghim: chạm vào trang' : 'Ghi chú'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openManualLookup}
+                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${theme.bgSurface}`}
+                      title="Tra từ Hán–Việt nhanh (hoặc chạm trực tiếp vào chữ Hán trên trang)"
+                    >
+                      <Languages className="w-3.5 h-3.5" />
+                      <span>Tra từ</span>
+                    </button>
                   </div>
-                  <ProtectedHtmlViewer
-                    htmlPath={activeBook.htmlPath}
-                    title={activeBook.titleVi}
-                    iframeRef={htmlIframeRef}
-                    onLoad={handleHtmlIframeLoad}
-                    zoom={pdfZoom}
-                    darkMode={darkMode}
-                    htmlNotes={currentBookHtmlNotes}
-                    noteMode={noteMode}
-                    scrollTargetPct={htmlScrollPct}
-                    scrollSignal={htmlScrollSignal}
-                    activeHighlight={lookupReq?.format === 'html' ? (lookupReq.highlightRect || null) : null}
-                    activeHighlightColor={highlightColor}
-                    onBlocked={showBlockedNotice}
-                  />
-                </>
-              ) : activeBook?.pdfPath ? (
+                  <div className="flex items-center gap-1 sm:gap-1.5 text-xs shrink-0">
+                    <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className={`p-1.5 sm:p-1 border rounded touch-manipulation ${theme.bgSurface}`} aria-label="Thu nhỏ"><ZoomOut className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
+                    <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className={`p-1.5 sm:p-1 border rounded touch-manipulation ${theme.bgSurface}`} aria-label="Phóng to"><ZoomIn className="w-3.5 h-3.5" /></button>
+                  </div>
+                </div>
+                <ProtectedHtmlViewer
+                  htmlPath={activeBook.htmlPath}
+                  title={activeBook.titleVi}
+                  iframeRef={htmlIframeRef}
+                  onLoad={handleHtmlIframeLoad}
+                  zoom={pdfZoom}
+                  darkMode={darkMode}
+                  htmlNotes={currentBookHtmlNotes}
+                  noteMode={noteMode}
+                  scrollTargetPct={htmlScrollPct}
+                  scrollSignal={htmlScrollSignal}
+                  activeHighlight={lookupReq?.format === 'html' ? (lookupReq.highlightRect || null) : null}
+                  activeHighlightColor={highlightColor}
+                  onBlocked={showBlockedNotice}
+                />
+              </div>
+            ) : (
+            <div className="max-w-5xl mx-auto space-y-3 sm:space-y-4">
+              {activeBook?.pdfPath ? (
                 <>
                   <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
                     <div className="flex items-center gap-2 min-w-0">
@@ -2681,6 +2791,7 @@ export default function App() {
                 </>
               ) : null}
             </div>
+            )}
           </main>
 
           {currentTrack && (
