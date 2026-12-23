@@ -242,14 +242,8 @@ ${viewportMeta}
     cursor: pointer;
     z-index: 35;
     pointer-events: auto;
-    opacity: 0.22;
+    opacity: 0;
     transition: width 0.2s ease, height 0.2s ease, opacity 0.2s ease;
-  }
-  .pdf-page:hover .dd-dogear,
-  section[data-page]:hover .dd-dogear,
-  .dd-dogear:hover,
-  .dd-dogear:focus-visible {
-    opacity: 0.85;
   }
   .dd-dogear::before {
     content: "";
@@ -447,10 +441,8 @@ ${viewportMeta}
         }
         var isFolded = window.__ddBookmarkedPage === pageNum;
         btn.classList.toggle('is-folded', isFolded);
-        btn.title = isFolded
-          ? ('Đã gấp góc đánh dấu trang ' + pageNum + ' (bấm để mở góc)')
-          : ('Gấp góc đánh dấu đang học ở trang ' + pageNum);
-        btn.setAttribute('aria-label', btn.title);
+        btn.removeAttribute('title');
+        btn.setAttribute('aria-label', isFolded ? ('Bỏ gấp trang ' + pageNum) : ('Gấp trang ' + pageNum));
       }
     }
 
@@ -798,8 +790,13 @@ ${viewportMeta}
     document.addEventListener('cut', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
     document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
     window.addEventListener('beforeprint', function (e) { e.preventDefault(); notifyBlocked('print'); }, true);
+    window.addEventListener('blur', function () {
+      try {
+        window.parent.postMessage({ type: 'DUONGDAI_IFRAME_BLUR' }, '*');
+      } catch (err) {}
+    });
     document.addEventListener('keyup', function (e) {
-      if ((e.key || '') === 'PrintScreen') {
+      if ((e.key || '') === 'PrintScreen' || (e.code || '') === 'PrintScreen') {
         e.preventDefault();
         notifyBlocked('screenshot');
       }
@@ -809,7 +806,8 @@ ${viewportMeta}
       var ctrl = e.ctrlKey || e.metaKey;
       var isShot =
         e.key === 'PrintScreen' ||
-        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's'));
+        e.code === 'PrintScreen' ||
+        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's' || k === 'shift' || k === 'meta'));
       if (isShot) {
         e.preventDefault();
         e.stopPropagation();
@@ -1051,14 +1049,9 @@ const LazyPdfPage = React.memo(function LazyPdfPage({
                 e.stopPropagation();
                 onToggleBookmark(pageNumber);
               }}
-              title={
-                isBookmarked
-                  ? `Đã gấp góc đánh dấu trang ${pageNumber} (bấm để mở góc)`
-                  : `Gấp góc đánh dấu đang học ở trang ${pageNumber}`
-              }
-              aria-label={isBookmarked ? `Bỏ gấp trang ${pageNumber}` : `Gấp góc trang ${pageNumber}`}
+              aria-label={isBookmarked ? `Bỏ gấp trang ${pageNumber}` : `Gấp trang ${pageNumber}`}
               className={`absolute top-0 right-0 z-20 p-0 border-0 bg-transparent cursor-pointer transition-all touch-manipulation ${
-                isBookmarked ? 'w-12 h-12 opacity-100' : 'w-9 h-9 opacity-25 hover:opacity-85'
+                isBookmarked ? 'w-12 h-12 opacity-100' : 'w-9 h-9 opacity-0'
               }`}
             >
               <span
@@ -1831,12 +1824,28 @@ export default function App() {
       showBlockedNotice('print');
     };
 
+    let blurCheckTimer: number | null = null;
+    const scheduleBlurShieldCheck = () => {
+      if (!currentUser) return;
+      if (blurCheckTimer !== null) window.clearTimeout(blurCheckTimer);
+      blurCheckTimer = window.setTimeout(() => {
+        blurCheckTimer = null;
+        if (!document.hasFocus()) {
+          setPrivacyShield({
+            active: true,
+            message: 'Nội dung đã tạm ẩn khi mở ứng dụng khác hoặc công cụ chụp màn hình.',
+          });
+        }
+      }, 40);
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       const k = (e.key || '').toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
       const isScreenshotShortcut =
         e.key === 'PrintScreen' ||
-        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's'));
+        e.code === 'PrintScreen' ||
+        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's' || k === 'shift' || k === 'meta'));
 
       if (isScreenshotShortcut) {
         e.preventDefault();
@@ -1857,7 +1866,7 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'PrintScreen') {
+      if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
         e.preventDefault();
         showBlockedNotice('screenshot');
       }
@@ -1878,12 +1887,7 @@ export default function App() {
     };
 
     const onWindowBlur = () => {
-      if (!currentUser) return;
-      if (document.activeElement === htmlIframeRef.current) return;
-      setPrivacyShield({
-        active: true,
-        message: 'Nội dung đã tạm ẩn khi mở ứng dụng khác hoặc công cụ chụp màn hình.',
-      });
+      scheduleBlurShieldCheck();
     };
 
     const onMessage = (e: MessageEvent) => {
@@ -1891,6 +1895,8 @@ export default function App() {
       if (!d || typeof d !== 'object') return;
       if (d.type === 'DUONGDAI_BLOCKED_ACTION') {
         showBlockedNotice(d.reason || 'general');
+      } else if (d.type === 'DUONGDAI_IFRAME_BLUR') {
+        scheduleBlurShieldCheck();
       } else if (d.type === 'DUONGDAI_HTML_ADD_NOTE') {
         const { activeBook: b, activeVolume: v } = latestStateRef.current;
         if (!b || !v) return;
@@ -1968,6 +1974,7 @@ export default function App() {
     window.addEventListener('message', onMessage);
 
     return () => {
+      if (blurCheckTimer !== null) window.clearTimeout(blurCheckTimer);
       window.print = originalPrint;
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp, true);
@@ -2659,7 +2666,6 @@ export default function App() {
   );
 
   const currentBookmarkedPage = activeBook ? (progress.pdfPages[`__bm:${activeBook.id}`] || null) : null;
-  const currentBookmarkTs = activeBook ? (progress.pdfPages[`__bm_ts:${activeBook.id}`] || null) : null;
 
   const togglePageBookmark = useCallback(
     (pageNum: number) => {
@@ -3333,24 +3339,22 @@ export default function App() {
                           htmlIframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_TOGGLE_BOOKMARK_CURRENT' }, '*');
                         } catch {}
                       }}
-                      className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${theme.bgSurface}`}
-                      title="Gấp góc đánh dấu trang đang xem (hoặc bấm trực tiếp vào góc trên bên phải mỗi trang)"
+                      className={`p-1.5 rounded-lg border inline-flex items-center justify-center touch-manipulation ${
+                        currentBookmarkedPage
+                          ? 'bg-amber-500/15 text-amber-500 border-amber-500/40'
+                          : theme.bgSurface
+                      }`}
+                      aria-label="Gấp trang đang xem"
                     >
-                      <Bookmark className={`w-3.5 h-3.5 ${currentBookmarkedPage ? 'text-amber-500' : ''}`} />
-                      <span>Gấp trang</span>
+                      <Bookmark className={`w-3.5 h-3.5 ${currentBookmarkedPage ? 'fill-current' : ''}`} />
                     </button>
                     {currentBookmarkedPage && (
                       <button
                         type="button"
                         onClick={jumpToBookmarkedPage}
-                        className="px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/25 touch-manipulation"
-                        title={
-                          currentBookmarkTs
-                            ? `Mở lại trang đã gấp (lưu lúc ${new Date(currentBookmarkTs).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })})`
-                            : `Nhảy tới trang đã gấp (Trang ${currentBookmarkedPage})`
-                        }
+                        className="px-2 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/25 touch-manipulation"
+                        aria-label={`Đi tới trang ${currentBookmarkedPage}`}
                       >
-                        <Bookmark className="w-3 h-3 fill-current" />
                         <span>Tr. {currentBookmarkedPage}</span>
                       </button>
                     )}
@@ -3405,24 +3409,22 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => togglePageBookmark(pdfPage)}
-                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 touch-manipulation ${
+                        className={`p-1.5 rounded-lg border inline-flex items-center justify-center shrink-0 touch-manipulation ${
                           currentBookmarkedPage === pdfPage
                             ? 'bg-amber-500 text-white border-amber-600'
                             : theme.bgSidebar
                         }`}
-                        title="Gấp góc đánh dấu trang đang học (hoặc bấm trực tiếp vào góc trên bên phải trang)"
+                        aria-label={currentBookmarkedPage === pdfPage ? 'Bỏ gấp trang' : 'Gấp trang'}
                       >
                         <Bookmark className={`w-3.5 h-3.5 ${currentBookmarkedPage === pdfPage ? 'fill-current' : ''}`} />
-                        <span>{currentBookmarkedPage === pdfPage ? 'Đã gấp' : 'Gấp trang'}</span>
                       </button>
                       {currentBookmarkedPage && currentBookmarkedPage !== pdfPage && (
                         <button
                           type="button"
                           onClick={jumpToBookmarkedPage}
                           className="px-2 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/25 touch-manipulation"
-                          title={`Nhảy tới trang đã gấp (Trang ${currentBookmarkedPage})`}
+                          aria-label={`Đi tới trang ${currentBookmarkedPage}`}
                         >
-                          <Bookmark className="w-3 h-3 fill-current" />
                           <span>Tr. {currentBookmarkedPage}</span>
                         </button>
                       )}
