@@ -2705,7 +2705,7 @@ export default function App() {
   const filteredVolumes = normalizedQ
     ? CURRICULUM_DATA.map((v) => ({ ...v, books: v.books.filter((b) => [v.titleVi, b.titleVi, b.titleZh, ...b.keywords].join(' ').toLowerCase().includes(normalizedQ)) })).filter((v) => v.books.length > 0)
     : CURRICULUM_DATA;
-  const availableBookIdSet = useMemo(() => new Set(allBooks.map((b) => b.id)), [allBooks]);
+  const availableBookIdSet = new Set(allBooks.map((b) => b.id));
   const completedCount = progress.completedIds.filter((id) => availableBookIdSet.has(id)).length;
   const totalPct = allBooks.length ? Math.round((completedCount / allBooks.length) * 100) : 0;
 
