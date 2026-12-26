@@ -19,7 +19,12 @@ import {
 } from './data/zhViDict';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 
-const CURRICULUM_DATA = loadCurriculum();
+const CURRICULUM_DATA = loadCurriculum()
+  .map((v) => ({
+    ...v,
+    books: v.books.filter((b) => b.audioTracks.length > 0),
+  }))
+  .filter((v) => v.books.length > 0);
 const COPYRIGHT_WATERMARK = 'Vui lòng đọc trên web không sao lưu. Cảm ơn.';
 
 type NoteColor = 'amber' | 'sky' | 'emerald' | 'rose';
@@ -140,7 +145,7 @@ function safeStorageGet<T>(key: string, fallback: T): T {
 function safeStorageSet(key: string, value: unknown): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {}
+  } catch { }
 }
 
 function formatTime(seconds: number): string {
@@ -164,7 +169,10 @@ function formatShortDate(iso: string): string {
 }
 
 function injectHtmlBridge(rawHtml: string, sourceUrl: string, initialDarkMode = false): string {
-  const baseHref = sourceUrl.replace(/[^/]*$/, '');
+  let baseHref = sourceUrl.replace(/[^/]*$/, '');
+  try {
+    baseHref = new URL('./', new URL(sourceUrl, window.location.href)).href;
+  } catch { }
   const cleanedHtml = rawHtml
     .replace(/<meta[^>]+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '')
     .replace(/<img\b(?![^>]*\bloading=)/gi, '<img loading="lazy" decoding="async"');
@@ -982,14 +990,14 @@ const LazyPdfPage = React.memo(function LazyPdfPage({
             setTextHits(hits);
           });
         })
-        .catch(() => {});
+        .catch(() => { });
     }, 90);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
       if (renderTask?.cancel) {
-        try { renderTask.cancel(); } catch {}
+        try { renderTask.cancel(); } catch { }
       }
     };
   }, [shouldRender, pdfDoc, pageNumber, renderScale, isCompact]);
@@ -1029,9 +1037,8 @@ const LazyPdfPage = React.memo(function LazyPdfPage({
                 onToggleBookmark(pageNumber);
               }}
               aria-label={isBookmarked ? `Bỏ gấp trang ${pageNumber}` : `Gấp trang ${pageNumber}`}
-              className={`absolute top-0 right-0 z-20 p-0 border-0 bg-transparent cursor-pointer transition-all touch-manipulation ${
-                isBookmarked ? 'w-12 h-12 opacity-100' : 'w-9 h-9 opacity-0'
-              }`}
+              className={`absolute top-0 right-0 z-20 p-0 border-0 bg-transparent cursor-pointer transition-all touch-manipulation ${isBookmarked ? 'w-12 h-12 opacity-100' : 'w-9 h-9 opacity-0'
+                }`}
             >
               <span
                 style={{
@@ -1097,9 +1104,8 @@ const LazyPdfPage = React.memo(function LazyPdfPage({
       ) : (
         <div
           style={{ width: `${estWidth}px`, height: `${estHeight}px` }}
-          className={`rounded shadow-sm flex items-center justify-center text-xs opacity-50 ${
-            darkMode ? 'bg-[#2C2B28]' : 'bg-white'
-          }`}
+          className={`rounded shadow-sm flex items-center justify-center text-xs opacity-50 ${darkMode ? 'bg-[#2C2B28]' : 'bg-white'
+            }`}
         >
           Trang {pageNumber}
         </div>
@@ -1240,7 +1246,7 @@ function StaticPdfViewer({
 
     fetch(pdfPath)
       .then((res) => {
-        if (!res.ok) throw new Error('Không thể tải tài liệu PDF. Vui lòng kiểm tra lại kết nối hoặc cấu hình lưu trữ.');
+        if (!res.ok) throw new Error('Không thể tải tài liệu. Vui lòng kiểm tra lại kết nối.');
         return res.arrayBuffer();
       })
       .then((buf) => loadPdfJs().then((lib) => lib.getDocument({ data: buf }).promise))
@@ -1257,7 +1263,7 @@ function StaticPdfViewer({
       })
       .catch((err: Error) => {
         if (cancelled) return;
-        setErrorMsg(err.message || 'Không thể mở tài liệu PDF.');
+        setErrorMsg(err.message || 'Không thể mở tài liệu.');
         setLoading(false);
       });
 
@@ -1293,7 +1299,7 @@ function StaticPdfViewer({
       className={`relative protected-content ios-scroll rounded-xl border p-2 sm:p-6 overflow-x-auto flex flex-col items-center gap-3 sm:gap-5 min-h-[60dvh] ${darkMode ? 'bg-[#262522] border-[#3C3A36]' : 'bg-[#F0ECE2] border-[#DFD7C8]'}`}
       onContextMenu={(e) => { e.preventDefault(); onBlocked('general'); }}
     >
-      {loading && <div className="py-12 text-xs opacity-75">Đang tải tài liệu PDF...</div>}
+      {loading && <div className="py-12 text-xs opacity-75">Đang tải tài liệu...</div>}
       {!loading && pdfDoc && Array.from({ length: numPages }, (_, idx) => {
         const pNum = idx + 1;
         const pNotes = bookNotes.filter((n) => (n.page || 1) === pNum);
@@ -1328,6 +1334,56 @@ function StaticPdfViewer({
 const HTML_BLOB_CACHE = new Map<string, string>();
 const HTML_BLOB_CACHE_MAX = 2;
 
+const HTML_CACHE_STORAGE_NAME = 'duongdai-html-cache-v1';
+
+async function fetchHtmlWithCache(htmlPath: string): Promise<string> {
+  const canUseCache = typeof window !== 'undefined' && 'caches' in window;
+  if (canUseCache) {
+    try {
+      const cache = await window.caches.open(HTML_CACHE_STORAGE_NAME);
+      const cachedResp = await cache.match(htmlPath);
+      if (cachedResp) {
+        const cachedText = await cachedResp.text();
+        const cachedEtag = cachedResp.headers.get('etag');
+        const cachedMod = cachedResp.headers.get('last-modified');
+        const cachedLen = cachedResp.headers.get('content-length');
+        fetch(htmlPath, { method: 'HEAD', cache: 'no-cache' })
+          .then(async (headRes) => {
+            if (!headRes.ok) return;
+            const newEtag = headRes.headers.get('etag');
+            const newMod = headRes.headers.get('last-modified');
+            const newLen = headRes.headers.get('content-length');
+            const changed =
+              (newEtag && cachedEtag && newEtag !== cachedEtag) ||
+              (newMod && cachedMod && newMod !== cachedMod) ||
+              (newLen && cachedLen && newLen !== cachedLen);
+            if (changed) {
+              const freshRes = await fetch(htmlPath, { cache: 'no-cache' });
+              if (freshRes.ok) {
+                await cache.put(htmlPath, freshRes.clone());
+                HTML_BLOB_CACHE.delete(htmlPath);
+              }
+            }
+          })
+          .catch(() => { });
+        return cachedText;
+      }
+    } catch { }
+  }
+
+  const res = await fetch(htmlPath);
+  if (!res.ok) {
+    throw new Error('Không thể tải tài liệu. Vui lòng kiểm tra lại kết nối.');
+  }
+  if (canUseCache) {
+    try {
+      const cache = await window.caches.open(HTML_CACHE_STORAGE_NAME);
+      await cache.put(htmlPath, res.clone());
+    } catch { }
+  }
+  return res.text();
+}
+
 function getOrCreateHtmlBlobUrl(cacheKey: string, htmlContent: string): string {
   const existing = HTML_BLOB_CACHE.get(cacheKey);
   if (existing) {
@@ -1343,7 +1399,7 @@ function getOrCreateHtmlBlobUrl(cacheKey: string, htmlContent: string): string {
     if (!oldestKey) break;
     const oldestUrl = HTML_BLOB_CACHE.get(oldestKey);
     if (oldestUrl) {
-      try { URL.revokeObjectURL(oldestUrl); } catch {}
+      try { URL.revokeObjectURL(oldestUrl); } catch { }
     }
     HTML_BLOB_CACHE.delete(oldestKey);
   }
@@ -1405,11 +1461,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
     setLoading(true);
     setBlobUrl('');
 
-    fetch(htmlPath)
-      .then((res) => {
-        if (!res.ok) throw new Error('Không thể tải tài liệu HTML. Vui lòng kiểm tra lại kết nối hoặc cấu hình CORS.');
-        return res.text();
-      })
+    fetchHtmlWithCache(htmlPath)
       .then((html) => {
         if (cancelled) return;
         const injected = injectHtmlBridge(html, htmlPath, darkModeRef.current);
@@ -1419,7 +1471,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
       })
       .catch((err: Error) => {
         if (cancelled) return;
-        setErrorMsg(err.message || 'Không thể mở tài liệu HTML.');
+        setErrorMsg(err.message || 'Không thể mở tài liệu.');
         setLoading(false);
       });
 
@@ -1445,7 +1497,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
         },
         '*'
       );
-    } catch {}
+    } catch { }
   }, [iframeRef, htmlNotes, noteMode, activeHighlight, activeHighlightColor]);
 
   useEffect(() => {
@@ -1456,21 +1508,21 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
     if (loading) return;
     try {
       iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
-    } catch {}
+    } catch { }
   }, [zoom, loading, iframeRef]);
 
   useEffect(() => {
     if (loading) return;
     try {
       iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_THEME', darkMode }, '*');
-    } catch {}
+    } catch { }
   }, [darkMode, loading, iframeRef]);
 
   useEffect(() => {
     if (loading) return;
     try {
       iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SYNC_BOOKMARK', page: bookmarkedPage }, '*');
-    } catch {}
+    } catch { }
   }, [bookmarkedPage, loading, iframeRef]);
 
   useEffect(() => {
@@ -1481,7 +1533,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
           { type: 'DUONGDAI_SCROLL_TO_PCT', page: scrollTargetPage ?? undefined, yPct: scrollTargetPct ?? undefined },
           '*'
         );
-      } catch {}
+      } catch { }
     }, 180);
     return () => window.clearTimeout(t);
   }, [scrollTargetPage, scrollTargetPct, scrollSignal, loading, iframeRef]);
@@ -1503,7 +1555,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
     >
       {loading ? (
         <div className={`w-full h-full flex items-center justify-center text-xs ${darkMode ? 'bg-[#1A1918] text-[#A8A298]' : 'bg-[#FAF8F4] text-[#6E685F]'}`}>
-          Đang tải tài liệu HTML...
+          Đang tải tài liệu...
         </div>
       ) : (
         <iframe
@@ -1515,7 +1567,7 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_THEME', darkMode }, '*');
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SYNC_BOOKMARK', page: bookmarkedPage }, '*');
-            } catch {}
+            } catch { }
           }}
           title={title}
           src={blobUrl}
@@ -1765,8 +1817,8 @@ export default function App() {
   const showBlockedNotice = useCallback((reason: string = 'general') => {
     const msg =
       reason === 'print'
-        ? 'Cảnh báo bản quyền: Không được phép in ấn hoặc xuất PDF tài liệu này!'
-        : 'Tài liệu chỉ dùng để học trực tuyến — không được phép tải xuống, sao chép hoặc in ấn.';
+        ? 'Cảnh báo: Tài liệu này không được phép tải xuống!'
+        : 'Tài liệu chỉ dùng để học trực tuyến. Vui lòng không tải xuống.';
     setProtectionToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setProtectionToast(''), 3600);
@@ -2031,7 +2083,7 @@ export default function App() {
                 },
                 { onConflict: 'user_id' }
               )
-              .then(() => {});
+              .then(() => { });
           }, 600);
         }
       }
@@ -2111,8 +2163,8 @@ export default function App() {
         note.format === 'pdf' && targetBook.pdfPath
           ? 'pdf'
           : targetBook.htmlPath
-          ? 'html'
-          : 'pdf';
+            ? 'html'
+            : 'pdf';
       setViewFormat(targetFmt);
       if (targetFmt === 'pdf' && note.page) {
         setPdfPage(note.page);
@@ -2148,7 +2200,7 @@ export default function App() {
   }, [pdfZoom]);
 
   const attachZoomGestures = (target: HTMLElement | Document | null) => {
-    if (!target) return () => {};
+    if (!target) return () => { };
     let pendingZoom: number | null = null;
     let zoomRaf = 0;
 
@@ -2218,7 +2270,7 @@ export default function App() {
     try {
       const doc = htmlIframeRef.current?.contentDocument;
       if (doc) attachZoomGestures(doc);
-    } catch {}
+    } catch { }
   }, []);
 
   const handleLookupWord = useCallback((req: LookupRequest) => {
@@ -2356,7 +2408,7 @@ export default function App() {
 
   useEffect(() => {
     if (!lookupReq && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try { window.speechSynthesis.cancel(); } catch {}
+      try { window.speechSynthesis.cancel(); } catch { }
       setLookupSpeaking(false);
     }
   }, [lookupReq]);
@@ -2406,9 +2458,9 @@ export default function App() {
       setLookupPos((prev) =>
         prev
           ? {
-              x: Math.max(8, Math.min(window.innerWidth - w - 8, prev.x)),
-              y: Math.max(8, Math.min(window.innerHeight - h - 8, prev.y)),
-            }
+            x: Math.max(8, Math.min(window.innerWidth - w - 8, prev.x)),
+            y: Math.max(8, Math.min(window.innerHeight - h - 8, prev.y)),
+          }
           : null
       );
     };
@@ -2434,8 +2486,8 @@ export default function App() {
         typeof hlRect.page === 'number' && hlRect.heightPct
           ? `${hlRect.heightPct}`
           : hlRect.heightPx
-          ? `${hlRect.heightPx}px`
-          : `${hlRect.heightPct}`;
+            ? `${hlRect.heightPx}px`
+            : `${hlRect.heightPct}`;
       const contentWithMeta = `${parts.join(' ')}\n[hl:${hlRect.widthPct},${hToken}]`;
       const nowIso = new Date().toISOString();
       const noteId =
@@ -2653,7 +2705,9 @@ export default function App() {
   const filteredVolumes = normalizedQ
     ? CURRICULUM_DATA.map((v) => ({ ...v, books: v.books.filter((b) => [v.titleVi, b.titleVi, b.titleZh, ...b.keywords].join(' ').toLowerCase().includes(normalizedQ)) })).filter((v) => v.books.length > 0)
     : CURRICULUM_DATA;
-  const totalPct = allBooks.length ? Math.round((progress.completedIds.length / allBooks.length) * 100) : 0;
+  const availableBookIdSet = useMemo(() => new Set(allBooks.map((b) => b.id)), [allBooks]);
+  const completedCount = progress.completedIds.filter((id) => availableBookIdSet.has(id)).length;
+  const totalPct = allBooks.length ? Math.round((completedCount / allBooks.length) * 100) : 0;
 
   const filteredNotebook = notes.filter((n) => {
     if (noteFilterBook === 'CURRENT' && n.bookId !== activeBook?.id) return false;
@@ -2700,7 +2754,7 @@ export default function App() {
               <Search className={`w-4 h-4 absolute left-2.5 top-2.5 sm:top-2 ${theme.textMuted}`} />
               <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Tìm quyển, SGK, SBT..." className={`w-full pl-8 pr-3 py-1.5 rounded-lg border text-base sm:text-xs ${theme.bgInput}`} />
             </div>
-            <div className="text-[11px] flex justify-between"><span className={theme.textMuted}>Tiến độ</span><span>{progress.completedIds.length}/{allBooks.length} ({totalPct}%)</span></div>
+            <div className="text-[11px] flex justify-between"><span className={theme.textMuted}>Tiến độ</span><span>{completedCount}/{allBooks.length} ({totalPct}%)</span></div>
             <div className="h-1.5 rounded-full bg-current/10 overflow-hidden"><div className="h-full bg-[#2B5B84]" style={{ width: `${totalPct}%` }} /></div>
           </div>
           <div className="flex-1 overflow-y-auto ios-scroll p-2 space-y-1">
@@ -2781,13 +2835,13 @@ export default function App() {
                     </span>
                   </div>
                   <p className="text-xs leading-relaxed whitespace-pre-wrap break-words">
-                            {parseHighlightNote(note.content) && (
-                              <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-400/25 text-amber-800 dark:text-amber-200">
-                                Highlight
-                              </span>
-                            )}
-                            {stripHighlightMeta(note.content)}
-                          </p>
+                    {parseHighlightNote(note.content) && (
+                      <span className="inline-block mr-1.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-400/25 text-amber-800 dark:text-amber-200">
+                        Highlight
+                      </span>
+                    )}
+                    {stripHighlightMeta(note.content)}
+                  </p>
                   <div className={`pt-1 flex items-center justify-between text-[10px] border-t ${theme.borderSubtle} ${theme.textMuted}`}>
                     <span>{formatShortDate(note.updatedAt)}</span>
                     <div className="flex items-center gap-2">
@@ -2831,196 +2885,192 @@ export default function App() {
 
         {/* Cửa sổ tạo / sửa ghi chú trực tiếp */}
         {lookupReq && (
-        <div
-          style={lookupPos ? { left: lookupPos.x, top: lookupPos.y } : undefined}
-          className={
-            lookupPos
-              ? 'fixed z-40 w-[calc(100vw-16px)] sm:w-[400px] pointer-events-none'
-              : 'fixed inset-x-0 bottom-0 sm:inset-auto sm:right-5 sm:bottom-24 z-40 p-2.5 sm:p-0 pointer-events-none'
-          }
-        >
           <div
-            ref={lookupCardRef}
-            className={`pointer-events-auto w-full sm:w-[400px] max-h-[72dvh] overflow-y-auto ios-scroll rounded-2xl border shadow-2xl p-4 space-y-3 safe-bottom ${theme.bgSurface}`}
+            style={lookupPos ? { left: lookupPos.x, top: lookupPos.y } : undefined}
+            className={
+              lookupPos
+                ? 'fixed z-40 w-[calc(100vw-16px)] sm:w-[400px] pointer-events-none'
+                : 'fixed inset-x-0 bottom-0 sm:inset-auto sm:right-5 sm:bottom-24 z-40 p-2.5 sm:p-0 pointer-events-none'
+            }
           >
             <div
-              onPointerDown={handleLookupDragStart}
-              onDoubleClick={() => setLookupPos(null)}
-              title="Kéo để di chuyển khung tra từ (nhấp đúp để đặt lại vị trí)"
-              className="flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none touch-none"
+              ref={lookupCardRef}
+              className={`pointer-events-auto w-full sm:w-[400px] max-h-[72dvh] overflow-y-auto ios-scroll rounded-2xl border shadow-2xl p-4 space-y-3 safe-bottom ${theme.bgSurface}`}
             >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <GripHorizontal className="w-4 h-4 opacity-45 shrink-0" />
-                <Languages className="w-4 h-4 text-sky-600 shrink-0" />
-                <h3 className="text-sm font-semibold truncate">Tra từ Hán–Việt</h3>
-              </div>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setLookupAutoSpeak((v) => !v)}
-                  className={`px-2 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 touch-manipulation transition ${
-                    lookupAutoSpeak
-                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/35'
-                      : `${theme.bgSidebar} opacity-75 hover:opacity-100`
-                  }`}
-                  title={lookupAutoSpeak ? 'Đang bật tự động phát âm khi tra từ (bấm để chuyển sang thủ công)' : 'Đang ở chế độ phát âm thủ công (bấm để bật tự động phát)'}
-                >
-                  {lookupAutoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-                  <span>{lookupAutoSpeak ? 'Tự động' : 'Thủ công'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLookupReq(null)}
-                  className="p-1.5 rounded-lg opacity-75 hover:opacity-100 touch-manipulation"
-                  aria-label="Đóng tra từ"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={lookupQuery}
-                onChange={(e) => {
-                  setLookupQuery(e.target.value);
-                  setLookupTab('word');
-                }}
-                placeholder="Gõ chữ Hán hoặc cụm từ cần tra..."
-                className={`flex-1 px-3 py-2 rounded-lg border text-base sm:text-sm ${theme.bgInput}`}
-              />
-              {lookupReq.sentence && lookupReq.sentence !== lookupReq.word && (
-                <button
-                  type="button"
-                  onClick={() => setLookupTab((t) => (t === 'word' ? 'sentence' : 'word'))}
-                  className={`px-2.5 py-2 rounded-lg border text-xs font-medium shrink-0 touch-manipulation ${
-                    lookupTab === 'sentence' ? theme.accentBg : theme.bgSidebar
-                  }`}
-                >
-                  {lookupTab === 'sentence' ? 'Xem từ' : 'Dịch câu'}
-                </button>
-              )}
-            </div>
-
-            {activeLookupText ? (
-              <div className="space-y-2.5">
-                <div className={`rounded-xl border p-3 space-y-1.5 ${theme.bgSidebar}`}>
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                      <span className="text-lg font-bold tracking-wide">{activeLookupText}</span>
-                      <button
-                        type="button"
-                        onClick={() => speakChinese(activeLookupText)}
-                        className={`p-1.5 rounded-lg border transition touch-manipulation ${
-                          lookupSpeaking
-                            ? 'bg-sky-500 text-white border-sky-500 animate-pulse'
-                            : `${theme.bgSurface} hover:border-sky-500/60 text-sky-600 dark:text-sky-300`
-                        }`}
-                        title="Nghe phát âm tiếng Trung (giọng Đài Loan)"
-                        aria-label="Nghe phát âm"
-                      >
-                        <Volume2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                    {(offlineLookup.exact?.pinyin || fetchedPinyin) && (
-                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300">
-                        {offlineLookup.exact?.pinyin || fetchedPinyin}
-                      </span>
-                    )}
-                  </div>
-
-                  {offlineLookup.exact ? (
-                    <>
-                      <p className="text-sm font-medium">{offlineLookup.exact.vi}</p>
-                      {offlineLookup.exact.note && (
-                        <p className={`text-[11px] ${theme.textMuted}`}>Ghi chú: {offlineLookup.exact.note}</p>
-                      )}
-                    </>
-                  ) : onlineLoading ? (
-                    <div className={`flex items-center gap-1.5 text-xs ${theme.textMuted}`}>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Đang tra nghĩa...</span>
-                    </div>
-                  ) : onlineTranslation ? (
-                    <p className="text-sm font-medium">{onlineTranslation}</p>
-                  ) : (
-                    <p className={`text-xs ${theme.textMuted}`}>
-                      Chưa tìm thấy nghĩa cho cụm từ này.
-                    </p>
-                  )}
+              <div
+                onPointerDown={handleLookupDragStart}
+                onDoubleClick={() => setLookupPos(null)}
+                title="Kéo để di chuyển khung tra từ (nhấp đúp để đặt lại vị trí)"
+                className="flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none touch-none"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <GripHorizontal className="w-4 h-4 opacity-45 shrink-0" />
+                  <Languages className="w-4 h-4 text-sky-600 shrink-0" />
+                  <h3 className="text-sm font-semibold truncate">Tra từ Hán–Việt</h3>
                 </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setLookupAutoSpeak((v) => !v)}
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 touch-manipulation transition ${lookupAutoSpeak
+                        ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/35'
+                        : `${theme.bgSidebar} opacity-75 hover:opacity-100`
+                      }`}
+                    title={lookupAutoSpeak ? 'Đang bật tự động phát âm khi tra từ (bấm để chuyển sang thủ công)' : 'Đang ở chế độ phát âm thủ công (bấm để bật tự động phát)'}
+                  >
+                    {lookupAutoSpeak ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                    <span>{lookupAutoSpeak ? 'Tự động' : 'Thủ công'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLookupReq(null)}
+                    className="p-1.5 rounded-lg opacity-75 hover:opacity-100 touch-manipulation"
+                    aria-label="Đóng tra từ"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
 
-                {offlineLookup.breakdown.length > 0 && (!offlineLookup.exact || offlineLookup.breakdown.length > 1) && (
-                  <div className="space-y-1.5">
-                    <p className={`text-[11px] font-medium ${theme.textMuted}`}>Tách từ quen thuộc trong cụm/câu:</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {offlineLookup.breakdown.map((item) => (
-                        <button
-                          key={item.zh}
-                          type="button"
-                          onClick={() => {
-                            setLookupQuery(item.zh);
-                            setLookupTab('word');
-                          }}
-                          className={`text-left px-2 py-1 rounded-lg border text-xs touch-manipulation ${theme.bgSurface} ${theme.bgSurfaceHover}`}
-                        >
-                          <span className="font-semibold">{item.zh}</span>{' '}
-                          <span className="text-[11px] opacity-70">({item.pinyin})</span>:{' '}
-                          <span>{item.vi}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  value={lookupQuery}
+                  onChange={(e) => {
+                    setLookupQuery(e.target.value);
+                    setLookupTab('word');
+                  }}
+                  placeholder="Gõ chữ Hán hoặc cụm từ cần tra..."
+                  className={`flex-1 px-3 py-2 rounded-lg border text-base sm:text-sm ${theme.bgInput}`}
+                />
+                {lookupReq.sentence && lookupReq.sentence !== lookupReq.word && (
+                  <button
+                    type="button"
+                    onClick={() => setLookupTab((t) => (t === 'word' ? 'sentence' : 'word'))}
+                    className={`px-2.5 py-2 rounded-lg border text-xs font-medium shrink-0 touch-manipulation ${lookupTab === 'sentence' ? theme.accentBg : theme.bgSidebar
+                      }`}
+                  >
+                    {lookupTab === 'sentence' ? 'Xem từ' : 'Dịch câu'}
+                  </button>
                 )}
+              </div>
 
-                <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {lookupReq.highlightRect && (
-                      <div className="flex items-center gap-1 mr-1">
-                        {(['amber', 'sky', 'emerald', 'rose'] as NoteColor[]).map((c) => (
-                          <button
-                            key={c}
-                            type="button"
-                            onClick={() => setHighlightColor(c)}
-                            aria-label={`Màu highlight ${NOTE_COLOR_MAP[c].label}`}
-                            className={`w-5 h-5 rounded-full border-2 transition touch-manipulation ${NOTE_COLOR_MAP[c].dot} ${
-                              highlightColor === c ? 'border-current scale-110' : 'border-transparent opacity-65'
-                            }`}
-                          />
-                        ))}
+              {activeLookupText ? (
+                <div className="space-y-2.5">
+                  <div className={`rounded-xl border p-3 space-y-1.5 ${theme.bgSidebar}`}>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                        <span className="text-lg font-bold tracking-wide">{activeLookupText}</span>
                         <button
                           type="button"
-                          disabled={highlightSaving}
-                          onClick={saveLookupHighlight}
-                          className="ml-1 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-white disabled:opacity-60 touch-manipulation"
+                          onClick={() => speakChinese(activeLookupText)}
+                          className={`p-1.5 rounded-lg border transition touch-manipulation ${lookupSpeaking
+                              ? 'bg-sky-500 text-white border-sky-500 animate-pulse'
+                              : `${theme.bgSurface} hover:border-sky-500/60 text-sky-600 dark:text-sky-300`
+                            }`}
+                          title="Nghe phát âm tiếng Trung (giọng Đài Loan)"
+                          aria-label="Nghe phát âm"
                         >
-                          <Highlighter className="w-3.5 h-3.5" />
-                          {highlightSaving ? 'Đang lưu...' : 'Tô highlight'}
+                          <Volume2 className="w-4 h-4" />
                         </button>
                       </div>
+                      {(offlineLookup.exact?.pinyin || fetchedPinyin) && (
+                        <span className="text-xs font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                          {offlineLookup.exact?.pinyin || fetchedPinyin}
+                        </span>
+                      )}
+                    </div>
+
+                    {offlineLookup.exact ? (
+                      <>
+                        <p className="text-sm font-medium">{offlineLookup.exact.vi}</p>
+                        {offlineLookup.exact.note && (
+                          <p className={`text-[11px] ${theme.textMuted}`}>Ghi chú: {offlineLookup.exact.note}</p>
+                        )}
+                      </>
+                    ) : onlineLoading ? (
+                      <div className={`flex items-center gap-1.5 text-xs ${theme.textMuted}`}>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Đang tra nghĩa...</span>
+                      </div>
+                    ) : onlineTranslation ? (
+                      <p className="text-sm font-medium">{onlineTranslation}</p>
+                    ) : (
+                      <p className={`text-xs ${theme.textMuted}`}>
+                        Chưa tìm thấy nghĩa cho cụm từ này.
+                      </p>
                     )}
-                    <button
-                      type="button"
-                      onClick={saveLookupToNote}
-                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${theme.accentBg}`}
-                    >
-                      <BookmarkPlus className="w-3.5 h-3.5" />
-                      Ghi chú
-                    </button>
+                  </div>
+
+                  {offlineLookup.breakdown.length > 0 && (!offlineLookup.exact || offlineLookup.breakdown.length > 1) && (
+                    <div className="space-y-1.5">
+                      <p className={`text-[11px] font-medium ${theme.textMuted}`}>Tách từ quen thuộc trong cụm/câu:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {offlineLookup.breakdown.map((item) => (
+                          <button
+                            key={item.zh}
+                            type="button"
+                            onClick={() => {
+                              setLookupQuery(item.zh);
+                              setLookupTab('word');
+                            }}
+                            className={`text-left px-2 py-1 rounded-lg border text-xs touch-manipulation ${theme.bgSurface} ${theme.bgSurfaceHover}`}
+                          >
+                            <span className="font-semibold">{item.zh}</span>{' '}
+                            <span className="text-[11px] opacity-70">({item.pinyin})</span>:{' '}
+                            <span>{item.vi}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-1 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {lookupReq.highlightRect && (
+                        <div className="flex items-center gap-1 mr-1">
+                          {(['amber', 'sky', 'emerald', 'rose'] as NoteColor[]).map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setHighlightColor(c)}
+                              aria-label={`Màu highlight ${NOTE_COLOR_MAP[c].label}`}
+                              className={`w-5 h-5 rounded-full border-2 transition touch-manipulation ${NOTE_COLOR_MAP[c].dot} ${highlightColor === c ? 'border-current scale-110' : 'border-transparent opacity-65'
+                                }`}
+                            />
+                          ))}
+                          <button
+                            type="button"
+                            disabled={highlightSaving}
+                            onClick={saveLookupHighlight}
+                            className="ml-1 px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 bg-amber-500 hover:bg-amber-600 text-white disabled:opacity-60 touch-manipulation"
+                          >
+                            <Highlighter className="w-3.5 h-3.5" />
+                            {highlightSaving ? 'Đang lưu...' : 'Tô highlight'}
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={saveLookupToNote}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1 touch-manipulation ${theme.accentBg}`}
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        Ghi chú
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ) : (
-              <p className={`text-xs ${theme.textMuted}`}>
-                Chạm trực tiếp vào bất kỳ chữ Hán nào trên sách HTML hoặc PDF chữ, hoặc gõ từ cần tra vào ô trên (dùng cho PDF scan).
-              </p>
-            )}
+              ) : (
+                <p className={`text-xs ${theme.textMuted}`}>
+                  Chạm trực tiếp vào bất kỳ chữ Hán nào trên sách HTML hoặc PDF chữ, hoặc gõ từ cần tra vào ô trên (dùng cho PDF scan).
+                </p>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {activeNoteDraft && (
+        {activeNoteDraft && (
           <div className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-4" onClick={() => setActiveNoteDraft(null)}>
             <div
               onClick={(e) => e.stopPropagation()}
@@ -3171,11 +3221,10 @@ export default function App() {
               e.preventDefault();
               showBlockedNotice('general');
             }}
-            className={`flex-1 min-h-0 protected-content transition ${
-              viewFormat === 'html' && activeBook?.htmlPath
+            className={`flex-1 min-h-0 protected-content transition ${viewFormat === 'html' && activeBook?.htmlPath
                 ? 'flex flex-col overflow-hidden p-0'
                 : 'overflow-y-auto ios-scroll p-2.5 sm:p-6'
-            }`}
+              }`}
           >
             {viewFormat === 'html' && activeBook?.htmlPath ? (
               <div className="flex-1 flex flex-col w-full h-full min-h-0">
@@ -3203,13 +3252,12 @@ export default function App() {
                       onClick={() => {
                         try {
                           htmlIframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_TOGGLE_BOOKMARK_CURRENT' }, '*');
-                        } catch {}
+                        } catch { }
                       }}
-                      className={`p-1.5 rounded-lg border inline-flex items-center justify-center touch-manipulation ${
-                        currentBookmarkedPage
+                      className={`p-1.5 rounded-lg border inline-flex items-center justify-center touch-manipulation ${currentBookmarkedPage
                           ? 'bg-amber-500/15 text-amber-500 border-amber-500/40'
                           : theme.bgSurface
-                      }`}
+                        }`}
                       aria-label="Gấp trang đang xem"
                     >
                       <Bookmark className={`w-3.5 h-3.5 ${currentBookmarkedPage ? 'fill-current' : ''}`} />
@@ -3250,115 +3298,114 @@ export default function App() {
                 />
               </div>
             ) : (
-            <div className="max-w-5xl mx-auto space-y-3 sm:space-y-4">
-              {activeBook?.pdfPath ? (
-                <>
-                  <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
-                    <div className="flex items-center gap-2 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => setNoteMode((m) => !m)}
-                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 touch-manipulation ${noteMode ? 'bg-amber-500 text-white border-amber-600' : theme.bgSidebar}`}
-                      >
-                        <StickyNote className="w-3.5 h-3.5" />
-                        <span>{noteMode ? 'Chạm vào trang PDF' : 'Ghi chú'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={openManualLookup}
-                        className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 touch-manipulation ${theme.bgSidebar}`}
-                        title="Tra từ Hán–Việt nhanh (chạm vào chữ trên PDF chữ hoặc gõ tay với PDF scan)"
-                      >
-                        <Languages className="w-3.5 h-3.5" />
-                        <span>Tra từ</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => togglePageBookmark(pdfPage)}
-                        className={`p-1.5 rounded-lg border inline-flex items-center justify-center shrink-0 touch-manipulation ${
-                          currentBookmarkedPage === pdfPage
-                            ? 'bg-amber-500 text-white border-amber-600'
-                            : theme.bgSidebar
-                        }`}
-                        aria-label={currentBookmarkedPage === pdfPage ? 'Bỏ gấp trang' : 'Gấp trang'}
-                      >
-                        <Bookmark className={`w-3.5 h-3.5 ${currentBookmarkedPage === pdfPage ? 'fill-current' : ''}`} />
-                      </button>
-                      {currentBookmarkedPage && currentBookmarkedPage !== pdfPage && (
+              <div className="max-w-5xl mx-auto space-y-3 sm:space-y-4">
+                {activeBook?.pdfPath ? (
+                  <>
+                    <div className={`sticky top-0 z-10 px-2.5 py-2 sm:p-2.5 rounded-xl border shadow-sm flex flex-wrap items-center justify-between gap-2 ${theme.bgSurface}`}>
+                      <div className="flex items-center gap-2 min-w-0">
                         <button
                           type="button"
-                          onClick={jumpToBookmarkedPage}
-                          className="px-2 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/25 touch-manipulation"
-                          aria-label={`Đi tới trang ${currentBookmarkedPage}`}
+                          onClick={() => setNoteMode((m) => !m)}
+                          className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 touch-manipulation ${noteMode ? 'bg-amber-500 text-white border-amber-600' : theme.bgSidebar}`}
                         >
-                          <span>Tr. {currentBookmarkedPage}</span>
+                          <StickyNote className="w-3.5 h-3.5" />
+                          <span>{noteMode ? 'Chạm vào trang PDF' : 'Ghi chú'}</span>
                         </button>
-                      )}
-                      <span className="hidden md:flex text-xs font-medium items-center gap-1.5 truncate max-w-[180px]">
-                        <FileText className="w-4 h-4 text-amber-600 shrink-0" />
-                        {activeBook.titleVi}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 text-xs">
-                      <div className="flex items-center gap-1">
-                        <button type="button" disabled={pdfPage <= 1} onClick={() => { const n = Math.max(1, pdfPage - 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
-                        <form onSubmit={(e) => { e.preventDefault(); const n = Math.max(1, Math.min(pdfNumPages, Number(pageInput) || 1)); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="inline-flex items-center gap-1">
-                          <span className="hidden sm:inline">Trang</span>
-                          <input type="text" inputMode="numeric" value={pageInput} onChange={(e) => setPageInput(e.target.value)} className={`w-12 text-center px-1 py-0.5 rounded border text-xs font-mono ${theme.bgInput}`} />
-                          <span className="whitespace-nowrap">/ {pdfNumPages}</span>
-                        </form>
-                        <button type="button" disabled={pdfPage >= pdfNumPages} onClick={() => { const n = Math.min(pdfNumPages, pdfPage + 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                        <button
+                          type="button"
+                          onClick={openManualLookup}
+                          className={`px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 touch-manipulation ${theme.bgSidebar}`}
+                          title="Tra từ Hán–Việt nhanh (chạm vào chữ trên PDF chữ hoặc gõ tay với PDF scan)"
+                        >
+                          <Languages className="w-3.5 h-3.5" />
+                          <span>Tra từ</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => togglePageBookmark(pdfPage)}
+                          className={`p-1.5 rounded-lg border inline-flex items-center justify-center shrink-0 touch-manipulation ${currentBookmarkedPage === pdfPage
+                              ? 'bg-amber-500 text-white border-amber-600'
+                              : theme.bgSidebar
+                            }`}
+                          aria-label={currentBookmarkedPage === pdfPage ? 'Bỏ gấp trang' : 'Gấp trang'}
+                        >
+                          <Bookmark className={`w-3.5 h-3.5 ${currentBookmarkedPage === pdfPage ? 'fill-current' : ''}`} />
+                        </button>
+                        {currentBookmarkedPage && currentBookmarkedPage !== pdfPage && (
+                          <button
+                            type="button"
+                            onClick={jumpToBookmarkedPage}
+                            className="px-2 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/25 touch-manipulation"
+                            aria-label={`Đi tới trang ${currentBookmarkedPage}`}
+                          >
+                            <span>Tr. {currentBookmarkedPage}</span>
+                          </button>
+                        )}
+                        <span className="hidden md:flex text-xs font-medium items-center gap-1.5 truncate max-w-[180px]">
+                          <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                          {activeBook.titleVi}
+                        </span>
                       </div>
-                      <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
-                        <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
-                        <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                      <div className="flex items-center justify-between sm:justify-end gap-1.5 sm:gap-2 text-xs">
+                        <div className="flex items-center gap-1">
+                          <button type="button" disabled={pdfPage <= 1} onClick={() => { const n = Math.max(1, pdfPage - 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronLeft className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                          <form onSubmit={(e) => { e.preventDefault(); const n = Math.max(1, Math.min(pdfNumPages, Number(pageInput) || 1)); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="inline-flex items-center gap-1">
+                            <span className="hidden sm:inline">Trang</span>
+                            <input type="text" inputMode="numeric" value={pageInput} onChange={(e) => setPageInput(e.target.value)} className={`w-12 text-center px-1 py-0.5 rounded border text-xs font-mono ${theme.bgInput}`} />
+                            <span className="whitespace-nowrap">/ {pdfNumPages}</span>
+                          </form>
+                          <button type="button" disabled={pdfPage >= pdfNumPages} onClick={() => { const n = Math.min(pdfNumPages, pdfPage + 1); setPdfPage(n); setPageInput(String(n)); setJumpTarget(n); setJumpSignal((s) => s + 1); }} className="p-1.5 sm:p-1 border rounded disabled:opacity-30 touch-manipulation"><ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button type="button" onClick={() => setPdfZoom((z) => Math.max(50, z - 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Thu nhỏ"><ZoomOut className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                          <button type="button" onClick={() => setPdfZoom(100)} className="font-mono px-1 hover:underline touch-manipulation" title="Đặt lại 100%">{pdfZoom}%</button>
+                          <button type="button" onClick={() => setPdfZoom((z) => Math.min(250, z + 10))} className="p-1.5 sm:p-1 border rounded touch-manipulation" aria-label="Phóng to"><ZoomIn className="w-4 h-4 sm:w-3.5 sm:h-3.5" /></button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <StaticPdfViewer
-                    pdfPath={activeBook.pdfPath}
-                    zoom={pdfZoom}
-                    darkMode={darkMode}
-                    bookNotes={currentBookPdfNotes}
-                    noteMode={noteMode}
-                    onAddNoteAt={(page, xPct, yPct) => {
-                      if (!activeBook || !activeVolume) return;
-                      setActiveNoteDraft({
-                        bookId: activeBook.id,
-                        bookTitle: activeBook.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
-                        volumeTitle: activeVolume.titleVi,
-                        format: 'pdf',
-                        page,
-                        xPct,
-                        yPct,
-                        color: 'amber',
-                        content: '',
-                      });
-                    }}
-                    onOpenNote={(note) => setActiveNoteDraft({ ...note })}
-                    onLookupWord={handleLookupWord}
-                    activeLookupPage={lookupReq?.format === 'pdf' ? lookupReq.page : undefined}
-                    activeHighlight={lookupReq?.format === 'pdf' ? (lookupReq.highlightRect || null) : null}
-                    activeHighlightColor={highlightColor}
-                    bookmarkedPage={currentBookmarkedPage}
-                    onToggleBookmark={togglePageBookmark}
-                    onBlocked={showBlockedNotice}
-                    onNumPages={setPdfNumPages}
-                    onPageChange={(p) => {
-                      setPdfPage(p);
-                      setPageInput(String(p));
-                      updateProgress((prev) => ({
-                        ...prev,
-                        pdfPages: { ...prev.pdfPages, [activeBook.id]: p },
-                      }));
-                    }}
-                    jumpToPage={jumpTarget}
-                    jumpSignal={jumpSignal}
-                  />
-                </>
-              ) : null}
-            </div>
+                    <StaticPdfViewer
+                      pdfPath={activeBook.pdfPath}
+                      zoom={pdfZoom}
+                      darkMode={darkMode}
+                      bookNotes={currentBookPdfNotes}
+                      noteMode={noteMode}
+                      onAddNoteAt={(page, xPct, yPct) => {
+                        if (!activeBook || !activeVolume) return;
+                        setActiveNoteDraft({
+                          bookId: activeBook.id,
+                          bookTitle: activeBook.bookType === 'sgk' ? 'Sách giáo khoa' : 'Sách bài tập',
+                          volumeTitle: activeVolume.titleVi,
+                          format: 'pdf',
+                          page,
+                          xPct,
+                          yPct,
+                          color: 'amber',
+                          content: '',
+                        });
+                      }}
+                      onOpenNote={(note) => setActiveNoteDraft({ ...note })}
+                      onLookupWord={handleLookupWord}
+                      activeLookupPage={lookupReq?.format === 'pdf' ? lookupReq.page : undefined}
+                      activeHighlight={lookupReq?.format === 'pdf' ? (lookupReq.highlightRect || null) : null}
+                      activeHighlightColor={highlightColor}
+                      bookmarkedPage={currentBookmarkedPage}
+                      onToggleBookmark={togglePageBookmark}
+                      onBlocked={showBlockedNotice}
+                      onNumPages={setPdfNumPages}
+                      onPageChange={(p) => {
+                        setPdfPage(p);
+                        setPageInput(String(p));
+                        updateProgress((prev) => ({
+                          ...prev,
+                          pdfPages: { ...prev.pdfPages, [activeBook.id]: p },
+                        }));
+                      }}
+                      jumpToPage={jumpTarget}
+                      jumpSignal={jumpSignal}
+                    />
+                  </>
+                ) : null}
+              </div>
             )}
           </main>
 
