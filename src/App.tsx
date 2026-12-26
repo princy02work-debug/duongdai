@@ -19,12 +19,10 @@ import {
 } from './data/zhViDict';
 import { supabase, isSupabaseConfigured } from './lib/supabase';
 
-const CURRICULUM_DATA = loadCurriculum()
-  .map((v) => ({
-    ...v,
-    books: v.books.filter((b) => b.audioTracks.length > 0),
-  }))
-  .filter((v) => v.books.length > 0);
+const CURRICULUM_DATA = loadCurriculum().map((v) => ({
+  ...v,
+  books: v.books.map((b) => (b.htmlPath ? b : { ...b, audioTracks: [] })),
+}));
 const COPYRIGHT_WATERMARK = 'Vui lòng đọc trên web không sao lưu. Cảm ơn.';
 
 type NoteColor = 'amber' | 'sky' | 'emerald' | 'rose';
@@ -1567,6 +1565,17 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_THEME', darkMode }, '*');
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SYNC_BOOKMARK', page: bookmarkedPage }, '*');
+              const targetPage = scrollTargetPage ?? bookmarkedPage;
+              if (targetPage !== null || scrollTargetPct !== null) {
+                window.setTimeout(() => {
+                  try {
+                    iframeRef.current?.contentWindow?.postMessage(
+                      { type: 'DUONGDAI_SCROLL_TO_PCT', page: targetPage ?? undefined, yPct: scrollTargetPct ?? undefined },
+                      '*'
+                    );
+                  } catch { }
+                }, 120);
+              }
             } catch { }
           }}
           title={title}
@@ -1921,7 +1930,7 @@ export default function App() {
                     updated_at: new Date().toISOString(),
                   },
                   { onConflict: 'user_id' }
-                );
+                ).then(() => { });
               }
             }
             return next;
@@ -1987,13 +1996,32 @@ export default function App() {
     const applySavedProgress = (saved: UserProgress) => {
       if (cancelled) return;
       setProgress(saved);
-      if (saved.lastBookId && allBooks.some((b) => b.id === saved.lastBookId)) {
-        const target = allBooks.find((b) => b.id === saved.lastBookId)!;
+      const target =
+        (saved.lastBookId && allBooks.find((b) => b.id === saved.lastBookId)) ||
+        allBooks[0];
+      if (target) {
+        const fmt: 'html' | 'pdf' = target.htmlPath
+          ? (saved.lastViewFormat === 'pdf' && target.pdfPath ? 'pdf' : 'html')
+          : 'pdf';
         setActiveBookId(target.id);
-        setViewFormat(target.htmlPath ? (saved.lastViewFormat === 'pdf' && target.pdfPath ? 'pdf' : 'html') : 'pdf');
-        const p = saved.pdfPages[target.id] || 1;
+        setViewFormat(fmt);
+        const bmPage = saved.pdfPages[`__bm:${target.id}`] || null;
+        const p = bmPage || saved.pdfPages[target.id] || 1;
         setPdfPage(p);
         setPageInput(String(p));
+        if (fmt === 'html') {
+          if (bmPage) {
+            setHtmlScrollPage(bmPage);
+            setHtmlScrollPct(null);
+            setHtmlScrollSignal((s) => s + 1);
+          } else {
+            setHtmlScrollPage(null);
+            setHtmlScrollPct(null);
+          }
+        } else if (p > 1) {
+          setJumpTarget(p);
+          setJumpSignal((s) => s + 1);
+        }
       }
     };
 
@@ -2543,10 +2571,19 @@ export default function App() {
     const nextFmt: 'html' | 'pdf' = book.htmlPath ? 'html' : 'pdf';
     setActiveBookId(book.id);
     setViewFormat(nextFmt);
-    const savedPage = progress.pdfPages[book.id] || 1;
+    const bmPage = progress.pdfPages[`__bm:${book.id}`] || null;
+    const savedPage = bmPage || progress.pdfPages[book.id] || 1;
     setPdfPage(savedPage);
     setPageInput(String(savedPage));
     setPdfNumPages(1);
+    if (nextFmt === 'html') {
+      setHtmlScrollPage(bmPage);
+      setHtmlScrollPct(null);
+      if (bmPage) setHtmlScrollSignal((s) => s + 1);
+    } else if (savedPage > 1) {
+      setJumpTarget(savedPage);
+      setJumpSignal((s) => s + 1);
+    }
     setMobileDrawerOpen(false);
     updateProgress((p) => ({ ...p, lastBookId: book.id, lastViewFormat: nextFmt }));
   };
