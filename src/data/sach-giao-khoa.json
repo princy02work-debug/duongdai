@@ -9,7 +9,7 @@
       "sgk",
       "sách giáo khoa"
     ],
-    "pdfPath": "/sach-giao-khoa/quyen-1.pdf"
+    "htmlPath": "/sach-giao-khoa/quyen-1.html"
   },
   {
     "id": "quyen-2-sgk",
@@ -21,7 +21,7 @@
       "sgk",
       "sách giáo khoa"
     ],
-    "pdfPath": "/sach-giao-khoa/quyen-2.pdf"
+    "htmlPath": "/sach-giao-khoa/quyen-2.html"
   },
   {
     "id": "quyen-3-sgk",
@@ -33,7 +33,7 @@
       "sgk",
       "sách giáo khoa"
     ],
-    "pdfPath": "/sach-giao-khoa/quyen-3.pdf"
+    "htmlPath": "/sach-giao-khoa/quyen-3.html"
   },
   {
     "id": "quyen-4-sgk",

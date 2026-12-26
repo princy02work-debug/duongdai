@@ -4,7 +4,7 @@ import {
   ChevronRight, ChevronDown, PanelLeftClose, PanelLeftOpen,
   Sun, Moon, LogOut, User, Play, Pause, RotateCcw, RotateCw,
   Repeat, ChevronUp, ZoomIn, ZoomOut, ChevronLeft, X, BookMarked,
-  Check, Volume2, SkipBack, SkipForward, ShieldAlert, EyeOff,
+  Check, Volume2, SkipBack, SkipForward, ShieldAlert,
   StickyNote, Trash2, Plus, MapPin, Edit3,
   Languages, BookmarkPlus, Bookmark, Loader2, Highlighter, VolumeX, GripHorizontal,
 } from 'lucide-react';
@@ -790,30 +790,9 @@ ${viewportMeta}
     document.addEventListener('cut', function (e) { e.preventDefault(); notifyBlocked('general'); }, true);
     document.addEventListener('dragstart', function (e) { e.preventDefault(); }, true);
     window.addEventListener('beforeprint', function (e) { e.preventDefault(); notifyBlocked('print'); }, true);
-    window.addEventListener('blur', function () {
-      try {
-        window.parent.postMessage({ type: 'DUONGDAI_IFRAME_BLUR' }, '*');
-      } catch (err) {}
-    });
-    document.addEventListener('keyup', function (e) {
-      if ((e.key || '') === 'PrintScreen' || (e.code || '') === 'PrintScreen') {
-        e.preventDefault();
-        notifyBlocked('screenshot');
-      }
-    }, true);
     document.addEventListener('keydown', function (e) {
       var k = (e.key || '').toLowerCase();
       var ctrl = e.ctrlKey || e.metaKey;
-      var isShot =
-        e.key === 'PrintScreen' ||
-        e.code === 'PrintScreen' ||
-        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's' || k === 'shift' || k === 'meta'));
-      if (isShot) {
-        e.preventDefault();
-        e.stopPropagation();
-        notifyBlocked('screenshot');
-        return;
-      }
       if (
         (ctrl && (k === 'p' || k === 's' || k === 'u' || k === 'c')) ||
         k === 'f12' ||
@@ -1772,10 +1751,6 @@ export default function App() {
   const [htmlScrollSignal, setHtmlScrollSignal] = useState(0);
   const [pageInput, setPageInput] = useState('1');
   const [protectionToast, setProtectionToast] = useState('');
-  const [privacyShield, setPrivacyShield] = useState<{ active: boolean; message: string }>({
-    active: false,
-    message: '',
-  });
 
   const readerMainRef = useRef<HTMLElement | null>(null);
   const htmlIframeRef = useRef<HTMLIFrameElement>(null);
@@ -1789,24 +1764,10 @@ export default function App() {
 
   const showBlockedNotice = useCallback((reason: string = 'general') => {
     const msg =
-      reason === 'screenshot'
-        ? 'Cảnh báo bản quyền: Nghiêm cấm chụp ảnh hoặc quay màn hình giáo trình!'
-        : reason === 'print'
+      reason === 'print'
         ? 'Cảnh báo bản quyền: Không được phép in ấn hoặc xuất PDF tài liệu này!'
-        : 'Tài liệu chỉ dùng để học trực tuyến — cấm tải xuống, in ấn hoặc chụp màn hình.';
+        : 'Tài liệu chỉ dùng để học trực tuyến — không được phép tải xuống, sao chép hoặc in ấn.';
     setProtectionToast(msg);
-    if (reason === 'screenshot' || reason === 'print') {
-      setPrivacyShield({
-        active: true,
-        message:
-          reason === 'print'
-            ? 'Thao tác in ấn đã bị chặn để bảo vệ bản quyền tài liệu.'
-            : 'Phát hiện thao tác chụp ảnh màn hình! Nội dung giáo trình đã được tạm ẩn để bảo vệ bản quyền.',
-      });
-      if (reason === 'screenshot') {
-        try { navigator.clipboard?.writeText(''); } catch {}
-      }
-    }
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setProtectionToast(''), 3600);
   }, []);
@@ -1817,43 +1778,16 @@ export default function App() {
     latestStateRef.current = { activeBook, activeVolume, notes, currentUser };
   }, [activeBook, activeVolume, notes, currentUser]);
 
-  // Global anti-screenshot, anti-print, anti-save, anti-devtools & iframe note messages
+  // Global anti-print, anti-save, anti-devtools & iframe note messages
   useEffect(() => {
     const originalPrint = window.print;
     window.print = () => {
       showBlockedNotice('print');
     };
 
-    let blurCheckTimer: number | null = null;
-    const scheduleBlurShieldCheck = () => {
-      if (!currentUser) return;
-      if (blurCheckTimer !== null) window.clearTimeout(blurCheckTimer);
-      blurCheckTimer = window.setTimeout(() => {
-        blurCheckTimer = null;
-        if (!document.hasFocus()) {
-          setPrivacyShield({
-            active: true,
-            message: 'Nội dung đã tạm ẩn khi mở ứng dụng khác hoặc công cụ chụp màn hình.',
-          });
-        }
-      }, 40);
-    };
-
     const onKeyDown = (e: KeyboardEvent) => {
       const k = (e.key || '').toLowerCase();
       const ctrl = e.ctrlKey || e.metaKey;
-      const isScreenshotShortcut =
-        e.key === 'PrintScreen' ||
-        e.code === 'PrintScreen' ||
-        (e.metaKey && e.shiftKey && (k === '3' || k === '4' || k === '5' || k === 's' || k === 'shift' || k === 'meta'));
-
-      if (isScreenshotShortcut) {
-        e.preventDefault();
-        e.stopPropagation();
-        showBlockedNotice('screenshot');
-        return;
-      }
-
       if (
         (ctrl && (k === 'p' || k === 's' || k === 'u')) ||
         k === 'f12' ||
@@ -1865,29 +1799,9 @@ export default function App() {
       }
     };
 
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === 'PrintScreen' || e.code === 'PrintScreen') {
-        e.preventDefault();
-        showBlockedNotice('screenshot');
-      }
-    };
-
     const onBeforePrint = (e: Event) => {
       e.preventDefault();
       showBlockedNotice('print');
-    };
-
-    const onVisibilityChange = () => {
-      if (document.hidden && currentUser) {
-        setPrivacyShield({
-          active: true,
-          message: 'Nội dung giáo trình đã tự động ẩn khi rời màn hình để hạn chế chụp/ghi màn hình.',
-        });
-      }
-    };
-
-    const onWindowBlur = () => {
-      scheduleBlurShieldCheck();
     };
 
     const onMessage = (e: MessageEvent) => {
@@ -1895,8 +1809,6 @@ export default function App() {
       if (!d || typeof d !== 'object') return;
       if (d.type === 'DUONGDAI_BLOCKED_ACTION') {
         showBlockedNotice(d.reason || 'general');
-      } else if (d.type === 'DUONGDAI_IFRAME_BLUR') {
-        scheduleBlurShieldCheck();
       } else if (d.type === 'DUONGDAI_HTML_ADD_NOTE') {
         const { activeBook: b, activeVolume: v } = latestStateRef.current;
         if (!b || !v) return;
@@ -1967,23 +1879,16 @@ export default function App() {
     };
 
     window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('beforeprint', onBeforePrint, true);
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('message', onMessage);
 
     return () => {
-      if (blurCheckTimer !== null) window.clearTimeout(blurCheckTimer);
       window.print = originalPrint;
       window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('beforeprint', onBeforePrint, true);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('message', onMessage);
     };
-  }, [showBlockedNotice, currentUser]);
+  }, [showBlockedNotice]);
 
   // Supabase Auth session listener
   useEffect(() => {
@@ -2620,7 +2525,6 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    setPrivacyShield({ active: false, message: '' });
     setActiveNoteDraft(null);
     setNoteMode(false);
     setNotes([]);
@@ -3202,44 +3106,6 @@ export default function App() {
           </div>
         )}
 
-        {privacyShield.active && (
-          <div
-            onClick={() => setPrivacyShield({ active: false, message: '' })}
-            className="fixed inset-0 z-[65] bg-[#1A1918]/95 backdrop-blur-xl flex items-center justify-center p-6 text-center text-[#FAF8F4] overflow-hidden"
-          >
-            <div
-              aria-hidden="true"
-              className="pointer-events-none select-none absolute inset-0 flex flex-wrap items-center justify-around gap-12 p-8 opacity-[0.14]"
-            >
-              {Array.from({ length: 10 }).map((_, idx) => (
-                <span
-                  key={idx}
-                  className="text-xs sm:text-base font-bold tracking-widest whitespace-nowrap text-amber-200"
-                  style={{ transform: 'rotate(-24deg)' }}
-                >
-                  {COPYRIGHT_WATERMARK}
-                </span>
-              ))}
-            </div>
-            <div className="relative z-10 max-w-sm space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center mx-auto">
-                <EyeOff className="w-6 h-6 text-amber-400" />
-              </div>
-              <div className="space-y-1.5">
-                <h2 className="text-base font-semibold">Bảo vệ bản quyền tài liệu</h2>
-                <p className="text-xs text-[#D6D0C4] leading-relaxed">{privacyShield.message}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPrivacyShield({ active: false, message: '' })}
-                className="px-5 py-2.5 rounded-xl bg-[#2B5B84] hover:bg-[#346C9C] text-xs font-medium touch-manipulation"
-              >
-                Chạm để tiếp tục học
-              </button>
-            </div>
-          </div>
-        )}
-
         {sidebarOpen && <aside className={`hidden lg:flex w-[295px] shrink-0 border-r flex-col ${theme.bgSidebar}`}>{renderSidebar()}</aside>}
         {mobileDrawerOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
@@ -3309,7 +3175,7 @@ export default function App() {
               viewFormat === 'html' && activeBook?.htmlPath
                 ? 'flex flex-col overflow-hidden p-0'
                 : 'overflow-y-auto ios-scroll p-2.5 sm:p-6'
-            } ${privacyShield.active ? 'blur-xl select-none' : ''}`}
+            }`}
           >
             {viewFormat === 'html' && activeBook?.htmlPath ? (
               <div className="flex-1 flex flex-col w-full h-full min-h-0">
