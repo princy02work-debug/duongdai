@@ -486,6 +486,22 @@ ${viewportMeta}
       }
     }
 
+    var lastReportedPage = 0;
+    var scrollReportTimer = null;
+    function reportCurrentPageNow() {
+      var curP = detectCurrentVisiblePage();
+      if (curP && curP !== lastReportedPage) {
+        lastReportedPage = curP;
+        try {
+          window.parent.postMessage({ type: 'DUONGDAI_HTML_PAGE_CHANGE', page: curP }, '*');
+        } catch (err) {}
+      }
+    }
+    window.addEventListener('scroll', function () {
+      if (scrollReportTimer) window.clearTimeout(scrollReportTimer);
+      scrollReportTimer = window.setTimeout(reportCurrentPageNow, 700);
+    }, { passive: true });
+
     applyTheme(${initialDarkMode ? 'true' : 'false'});
     if (document.readyState === 'loading') {
       document.addEventListener('DOMContentLoaded', syncBookCanvas, { once: true });
@@ -1565,12 +1581,11 @@ const ProtectedHtmlViewer = React.memo(function ProtectedHtmlViewer({
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_ZOOM', zoom }, '*');
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SET_THEME', darkMode }, '*');
               iframeRef.current?.contentWindow?.postMessage({ type: 'DUONGDAI_SYNC_BOOKMARK', page: bookmarkedPage }, '*');
-              const targetPage = scrollTargetPage ?? bookmarkedPage;
-              if (targetPage !== null || scrollTargetPct !== null) {
+              if (scrollTargetPage !== null || scrollTargetPct !== null) {
                 window.setTimeout(() => {
                   try {
                     iframeRef.current?.contentWindow?.postMessage(
-                      { type: 'DUONGDAI_SCROLL_TO_PCT', page: targetPage ?? undefined, yPct: scrollTargetPct ?? undefined },
+                      { type: 'DUONGDAI_SCROLL_TO_PCT', page: scrollTargetPage ?? undefined, yPct: scrollTargetPct ?? undefined },
                       '*'
                     );
                   } catch { }
@@ -1936,6 +1951,41 @@ export default function App() {
             return next;
           });
         }
+      } else if (d.type === 'DUONGDAI_HTML_PAGE_CHANGE' && typeof d.page === 'number' && d.page >= 1) {
+        const curBook = latestStateRef.current.activeBook;
+        if (curBook) {
+          setProgress((prev) => {
+            if (prev.pdfPages[curBook.id] === d.page) return prev;
+            const next: UserProgress = {
+              ...prev,
+              pdfPages: { ...prev.pdfPages, [curBook.id]: d.page },
+            };
+            const u = latestStateRef.current.currentUser;
+            if (u) {
+              safeStorageSet(STORAGE_KEYS.PROGRESS_PREFIX + u.id, next);
+              if (supabase) {
+                if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+                syncTimerRef.current = window.setTimeout(() => {
+                  supabase!
+                    .from('user_progress')
+                    .upsert(
+                      {
+                        user_id: u.id,
+                        completed_ids: next.completedIds,
+                        last_book_id: next.lastBookId,
+                        last_view_format: next.lastViewFormat,
+                        pdf_pages: next.pdfPages,
+                        updated_at: new Date().toISOString(),
+                      },
+                      { onConflict: 'user_id' }
+                    )
+                    .then(() => { });
+                }, 900);
+              }
+            }
+            return next;
+          });
+        }
       }
     };
 
@@ -1965,15 +2015,25 @@ export default function App() {
       name: (u.user_metadata?.full_name as string) || (u.email ? u.email.split('@')[0] : 'Học viên'),
     });
 
+    const setStableUser = (nextUser: UserAccount | null) => {
+      setCurrentUser((prev) => {
+        if (!prev && !nextUser) return prev;
+        if (prev && nextUser && prev.id === nextUser.id && prev.email === nextUser.email && prev.name === nextUser.name) {
+          return prev;
+        }
+        return nextUser;
+      });
+    };
+
     supabase.auth.getSession().then(({ data }) => {
       if (!active) return;
-      setCurrentUser(data.session?.user ? mapUser(data.session.user) : null);
+      setStableUser(data.session?.user ? mapUser(data.session.user) : null);
       setAuthChecking(false);
     });
 
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return;
-      setCurrentUser(session?.user ? mapUser(session.user) : null);
+      setStableUser(session?.user ? mapUser(session.user) : null);
       setAuthChecking(false);
     });
 
@@ -2005,21 +2065,20 @@ export default function App() {
           : 'pdf';
         setActiveBookId(target.id);
         setViewFormat(fmt);
-        const bmPage = saved.pdfPages[`__bm:${target.id}`] || null;
-        const p = bmPage || saved.pdfPages[target.id] || 1;
-        setPdfPage(p);
-        setPageInput(String(p));
+        const lastReadPage = saved.pdfPages[target.id] || 1;
+        setPdfPage(lastReadPage);
+        setPageInput(String(lastReadPage));
         if (fmt === 'html') {
-          if (bmPage) {
-            setHtmlScrollPage(bmPage);
+          if (lastReadPage > 1) {
+            setHtmlScrollPage(lastReadPage);
             setHtmlScrollPct(null);
             setHtmlScrollSignal((s) => s + 1);
           } else {
             setHtmlScrollPage(null);
             setHtmlScrollPct(null);
           }
-        } else if (p > 1) {
-          setJumpTarget(p);
+        } else if (lastReadPage > 1) {
+          setJumpTarget(lastReadPage);
           setJumpSignal((s) => s + 1);
         }
       }
@@ -2571,15 +2630,14 @@ export default function App() {
     const nextFmt: 'html' | 'pdf' = book.htmlPath ? 'html' : 'pdf';
     setActiveBookId(book.id);
     setViewFormat(nextFmt);
-    const bmPage = progress.pdfPages[`__bm:${book.id}`] || null;
-    const savedPage = bmPage || progress.pdfPages[book.id] || 1;
+    const savedPage = progress.pdfPages[book.id] || 1;
     setPdfPage(savedPage);
     setPageInput(String(savedPage));
     setPdfNumPages(1);
     if (nextFmt === 'html') {
-      setHtmlScrollPage(bmPage);
+      setHtmlScrollPage(savedPage > 1 ? savedPage : null);
       setHtmlScrollPct(null);
-      if (bmPage) setHtmlScrollSignal((s) => s + 1);
+      if (savedPage > 1) setHtmlScrollSignal((s) => s + 1);
     } else if (savedPage > 1) {
       setJumpTarget(savedPage);
       setJumpSignal((s) => s + 1);
